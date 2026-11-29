@@ -4,10 +4,14 @@ import java.util.List;
 import java.util.UUID;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.dialog.Dialog;
+import net.minecraft.tags.DialogTags;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 
@@ -27,6 +31,16 @@ public final class CurrencyGameTest {
     static final int CHANGE_SILVER = 8;
     static final int CHANGE_COPPER = 80;
     private static final int SECOND_STACK = PRICE - LARGE_STACK;
+    private static final ResourceKey<Dialog> GUIDE = ResourceKey.create(Registries.DIALOG, id("currency_guide"));
+
+    @GameTest
+    public void guideSitsInThePauseMenuNotOnTheQuickActionsKey(GameTestHelper test) {
+        // 原版快捷操作键默认 G，和守式同键；图鉴改由暂停菜单的按钮打开，不再登记在快捷操作里。
+        var guide = test.getLevel().registryAccess().lookupOrThrow(Registries.DIALOG).getOrThrow(GUIDE);
+        test.assertTrue(guide.is(DialogTags.PAUSE_SCREEN_ADDITIONS), "暂停菜单里没有图鉴");
+        test.assertTrue(!guide.is(DialogTags.QUICK_ACTIONS), "图鉴还登记在快捷操作键上");
+        test.succeed();
+    }
 
     @GameTest
     public void copperAndSilverPricesAgree(GameTestHelper test) {

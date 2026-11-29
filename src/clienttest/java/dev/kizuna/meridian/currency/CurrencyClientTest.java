@@ -7,8 +7,11 @@ import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.screenshot.TestScreenshotOptions;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.components.AbstractButton;
+import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
+import net.minecraft.client.input.KeyEvent;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
@@ -17,6 +20,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameType;
+import org.lwjgl.glfw.GLFW;
 
 public final class CurrencyClientTest implements FabricClientGameTest {
     private static final int PRICE = 120;
@@ -25,6 +29,7 @@ public final class CurrencyClientTest implements FabricClientGameTest {
     private static final int LOOSE_CASH = 16;
     private static final int ITEM_COUNT = 4;
     private static final int CHANGE_CASH = FULL_STACK + LOOSE_CASH;
+    private static final int QUIET_TICKS = 10;
 
     @Override
     public void runTest(ClientGameTestContext context) {
@@ -43,12 +48,38 @@ public final class CurrencyClientTest implements FabricClientGameTest {
             context.waitTick();
             context.takeScreenshot(TestScreenshotOptions.of("currency-change").disableCounterPrefix());
             context.runOnClient(client -> client.gui.setScreen(null));
-            world.getServer().runOnServer(server -> server.getCommands().performPrefixedCommand(
-                    server.createCommandSourceStack(), "dialog show @a meridian_currency:currency_guide"));
+
+            // 原版快捷操作键（默认 G，和守式同键）按下去什么也不弹。
+            context.getInput().pressKey(options -> options.keyQuickActions);
+            context.waitTicks(QUIET_TICKS);
+            context.runOnClient(client -> {
+                if (client.gui.screen() != null) {
+                    throw new AssertionError("快捷操作键弹出了 " + client.gui.screen().getTitle().getString());
+                }
+            });
+
+            // 图鉴在暂停菜单里：按钮写图鉴的标题，按下去打开图鉴。
+            context.runOnClient(client -> client.pauseGame(false /* pauseOnly */));
+            context.waitFor(client -> client.gui.screen() instanceof PauseScreen);
+            context.takeScreenshot(TestScreenshotOptions.of("currency-pause-menu").disableCounterPrefix());
+            context.runOnClient(client -> guideButton(client).onPress(new KeyEvent(GLFW.GLFW_KEY_ENTER, 0, 0)));
             context.waitFor(client -> client.gui.screen() != null && client.gui.screen().getTitle().getString()
-                    .equals(Component.translatable("guide.meridian_currency.title").getString()));
+                    .equals(guideTitle()));
             context.takeScreenshot(TestScreenshotOptions.of("currency-guide").disableCounterPrefix());
         }
+    }
+
+    private static String guideTitle() {
+        return Component.translatable("guide.meridian_currency.title").getString();
+    }
+
+    private static AbstractButton guideButton(Minecraft client) {
+        return client.gui.screen().children().stream()
+                .filter(AbstractButton.class::isInstance)
+                .map(AbstractButton.class::cast)
+                .filter(button -> button.getMessage().getString().equals(guideTitle()))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("暂停菜单里没有图鉴按钮"));
     }
 
     private static void showMoney(Minecraft client) {
