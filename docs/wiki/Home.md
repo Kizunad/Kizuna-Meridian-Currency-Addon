@@ -74,3 +74,12 @@
 1. 用 `Seal(wrapper, payment, contents, dawn)` 和 `Offer(order, goods, seal)` 固定订单。payment 来自目录中的实际面额与件数，dawn 取首次挂牌时的 `ParcelEscrow.nextDawn(overworldClockTime)`。签底只在服务端保存。邀请前 `preview`；玩家确认后按同一行与夜次复核并调用 `sell`。
 2. 流水一次保存双方槽位、带组件的原银与封包，兑现前原银只属于该订单。封包序号从 0 开始；挂失按下一序号 `reissue`，新包落账时旧包失效。记录的首笔订单号可作为 `CurrencyService.receipt` 的索引。
 3. 次晨起在持有人所在处调用 `open(player, order, serial)`。真包交付封存的原银，假包交纸并退回摊主或其退场库存。重绑商人时调用 `arrive` 可取回暂存退款。背包放不下时整笔仍可重试；重复兑付原序号可重查原回执。[服务端接口](../../src/main/java/dev/kizuna/meridian/currency/ParcelEscrow.java)
+
+## 案级实物托管
+
+剧情案子要暂扣、预置或归还整栈实物时，用 `CurrencyService.items()` 拿到 `ItemEscrow`。托管匣按调用方给的案级 UUID 开，共九格。存入和领取都要传调用方派生的稳定操作号，重试时返回原回执。
+
+1. `deposit(operation, from, escrow, goods)`：把几栈带完整组件的原物从付出方移进托管匣。件数或组件有一栈对不上，整笔拒收（`GOODS`）。
+2. `claim(operation, escrow, to)`：整匣交给领取方。放不下时拒收（`SPACE`），托管匣原样保留，之后可以用同一操作号再领。匣是空的、又没有回执时拒收（`GOODS`）。
+3. `stock(escrow, goods)`：预置奖货。只在这只匣第一次打开时放进去，之后再调用只读原库存，不会重复造货。不要用它预置钱币。
+4. `contents(escrow)`：查看匣中实物的副本。回执用 `CurrencyService.receipt(operation)` 查。[服务端接口](../../src/main/java/dev/kizuna/meridian/currency/ItemEscrow.java)

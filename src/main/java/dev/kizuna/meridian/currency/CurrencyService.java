@@ -110,6 +110,11 @@ public final class CurrencyService {
         return new ParcelEscrow(this, server);
     }
 
+    public ItemEscrow items() {
+        requireThread(server);
+        return new ItemEscrow(this, server);
+    }
+
     public MerchantService merchants() {
         requireThread(server);
         return merchants;
