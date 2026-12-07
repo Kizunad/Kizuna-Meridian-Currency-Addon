@@ -15,7 +15,8 @@ import org.slf4j.LoggerFactory;
 final class MobPurses {
     private static final Identifier PURSE_ID = Identifier.parse("meridian_currency:mob_purse");
     static final AttachmentType<Boolean> ISSUED = AttachmentRegistry.create(PURSE_ID,
-            builder -> builder.persistent(Codec.BOOL));
+            // 村民僵尸化、治愈会换一个新实体；记号跟着走，新实体不再发一份钱。
+            builder -> builder.persistent(Codec.BOOL).copyOnDeath());
     private static final Map<MinecraftServer, PurseTable> TABLES = new IdentityHashMap<>();
 
     private MobPurses() { }

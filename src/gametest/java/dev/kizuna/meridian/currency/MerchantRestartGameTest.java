@@ -68,21 +68,22 @@ public final class MerchantRestartGameTest {
             var actor = f.stall.actor();
             var savedActor = NbtIo.readCompressed(savedActor(f), NbtAccounter.unlimitedHeap());
             actor.load(TagValueInput.create(ProblemReporter.DISCARDING, actor.registryAccess(), savedActor));
-            var ticket = f.trades.lastTicket(f.player).orElseThrow();
-            var operation = ticket.operation(f.player.getUUID());
-            var saved = f.currency.receipt(operation);
+            var restored = f.trades.lastTicket(f.player);
             if (order == Order.CONFIRMED) {
+                var ticket = restored.orElseThrow();
+                var saved = f.currency.receipt(ticket.operation(f.player.getUUID()));
                 var replay = f.trades.confirm(f.player, ticket);
                 test.assertTrue(saved.orElseThrow().equals(replay), "重启未返回原回执");
                 test.assertTrue(count(f.purse(), PAPER_ITEM) == PAPER_LOT && count(f.till(), PAPER_ITEM) == 0
                         && count(f.purse(), CurrencyGameTest.CASH) == 0 && count(f.till(), CurrencyGameTest.CASH) == 1,
                         "恢复时重复交钱或交货");
             } else {
-                CurrencyGameTest.reject(test, TradeRejected.Reason.STALE, () -> f.trades.confirm(f.player, ticket));
-                test.assertTrue(saved.isEmpty() && count(f.purse(), CurrencyGameTest.CASH) == 1
-                        && count(f.till(), PAPER_ITEM) == PAPER_LOT, "未成交凭据在重启后落账");
+                // 只报价未确认的凭据不落盘，重启后无从取回，须重新选货。
+                test.assertTrue(restored.isEmpty() && count(f.purse(), CurrencyGameTest.CASH) == 1
+                        && count(f.till(), PAPER_ITEM) == PAPER_LOT, "未确认的报价在重启后仍可取回或已落账");
             }
-            System.out.println("MERCHANT_RESTORE " + order + " " + operation + " pid=" + ProcessHandle.current().pid());
+            System.out.println("MERCHANT_RESTORE " + order + " " + restored.map(t -> t.operation(f.player.getUUID()))
+                    + " pid=" + ProcessHandle.current().pid());
         }
     }
 

@@ -47,6 +47,39 @@ public final class ItemEscrowGameTest {
     }
 
     @GameTest
+    public void reusedOperationForAnotherIntentConflicts(GameTestHelper test) {
+        // 同一操作号拿去做另一件事（换托管匣、换货、换领取的匣）要报冲突，不能拿旧回执冒充已办。
+        try (var customer = CurrencyRecoveryGameTest.login(test.getLevel(), UUID.randomUUID(), "Reuse")) {
+            var player = customer.player();
+            var service = CurrencyService.get(test.getLevel().getServer());
+            var escrow = service.items();
+            var marked = marked();
+            var bread = new ItemStack(Items.BREAD, BREAD);
+            var inventory = player.getInventory();
+            inventory.clearContent();
+            inventory.setItem(0, marked.copy());
+            inventory.setItem(1, bread.copy());
+            var box = UUID.randomUUID();
+            var other = UUID.randomUUID();
+            var deposit = UUID.randomUUID();
+            escrow.deposit(deposit, service.player(player), box, List.of(marked));
+            CurrencyGameTest.reject(test, TradeRejected.Reason.OPERATION_CONFLICT,
+                    () -> escrow.deposit(deposit, service.player(player), other, List.of(marked)));
+            CurrencyGameTest.reject(test, TradeRejected.Reason.OPERATION_CONFLICT,
+                    () -> escrow.deposit(deposit, service.player(player), box, List.of(bread)));
+            test.assertTrue(count(inventory, bread) == BREAD && escrow.contents(other).isEmpty(), "冲突的存入动了实物");
+            var prize = UUID.randomUUID();
+            escrow.stock(prize, List.of(new ItemStack(Items.APPLE)));
+            var claim = UUID.randomUUID();
+            escrow.claim(claim, box, service.player(player));
+            CurrencyGameTest.reject(test, TradeRejected.Reason.OPERATION_CONFLICT,
+                    () -> escrow.claim(claim, prize, service.player(player)));
+            test.assertTrue(escrow.contents(prize).size() == 1, "冲突的领取清了别的托管匣");
+        }
+        test.succeed();
+    }
+
+    @GameTest
     public void claimWithoutSpaceKeepsTheEscrowForLater(GameTestHelper test) {
         try (var customer = CurrencyRecoveryGameTest.login(test.getLevel(), UUID.randomUUID(), "Full")) {
             var player = customer.player();

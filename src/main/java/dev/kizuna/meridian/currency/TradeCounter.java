@@ -12,6 +12,7 @@ import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 
@@ -19,8 +20,19 @@ public final class TradeCounter {
     private static final Identifier BULLION = Identifier.parse("meridian_currency:bullion");
     private static final Identifier INGOT = Identifier.parse("meridian_currency:silver_sycee");
     private static final int REFRESH_TICKS = 10;
+    /** 每个刷新周期内每位玩家即时处理的选货包数；超出的只留最后一包，到下个周期再报价。 */
+    static final int PICK_BUDGET = 6;
+    // Entity 按实体编号判等，重生的新玩家对象沿用旧编号，所以以玩家对象为键也能在重生后查到并清掉旧记录。
     private static final Map<ServerPlayer, Watching> WATCHERS = new HashMap<>();
+    private static final Map<UUID, Picks> PICKS = new HashMap<>();
     private record Watching(UUID session, MerchantService.View view) {}
+
+    private static final class Picks {
+        long window = -1;
+        int used;
+        ServerPlayer player;
+        TradeWire.Pick deferred;
+    }
 
     private TradeCounter() {}
 
@@ -33,19 +45,67 @@ public final class TradeCounter {
         outgoing.register(TradeWire.Open.TYPE, TradeWire.Open.CODEC);
         outgoing.register(TradeWire.Reply.TYPE, TradeWire.Reply.CODEC);
         outgoing.register(TradeWire.Close.TYPE, TradeWire.Close.CODEC);
-        ServerPlayNetworking.registerGlobalReceiver(TradeWire.Pick.TYPE, (p, ctx) -> pick(ctx.player(), p));
+        ServerPlayNetworking.registerGlobalReceiver(TradeWire.Pick.TYPE, (p, ctx) -> receivePick(ctx.player(), p));
         ServerPlayNetworking.registerGlobalReceiver(TradeWire.Accept.TYPE, (p, ctx) -> accept(ctx.player(), p));
         ServerPlayNetworking.registerGlobalReceiver(TradeWire.Close.TYPE, (p, ctx) -> close(ctx.player(), p.session()));
-        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> WATCHERS.remove(handler.player));
-        ServerLifecycleEvents.SERVER_STOPPED.register(server ->
-                WATCHERS.keySet().removeIf(player -> player.level().getServer() == server));
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
+            WATCHERS.remove(handler.player);
+            PICKS.remove(handler.player.getUUID());
+        });
+        ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
+            WATCHERS.keySet().removeIf(player -> player.level().getServer() == server);
+            PICKS.values().removeIf(picks -> picks.player.level().getServer() == server);
+        });
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             if (server.getTickCount() % REFRESH_TICKS == 0) {
+                drainDeferred(server);
                 for (var player : server.getPlayerList().getPlayers()) {
                     refresh(player);
                 }
             }
         });
+    }
+
+    /** 选货包入口：按玩家限频，超出预算的只保留最新一包，避免改过的客户端刷包拖慢主线程。 */
+    static void receivePick(ServerPlayer player, TradeWire.Pick pick) {
+        long window = player.level().getServer().getTickCount() / REFRESH_TICKS;
+        var picks = PICKS.computeIfAbsent(player.getUUID(), id -> new Picks());
+        if (picks.window != window) {
+            picks.window = window;
+            picks.used = 0;
+        }
+        picks.player = player;
+        if (picks.used < PICK_BUDGET) {
+            picks.used++;
+            picks.deferred = null;
+            pick(player, pick);
+        } else {
+            picks.deferred = pick;
+        }
+    }
+
+    private static void drainDeferred(MinecraftServer server) {
+        long window = server.getTickCount() / REFRESH_TICKS;
+        for (var entry : List.copyOf(PICKS.entrySet())) {
+            var picks = entry.getValue();
+            var pick = picks.deferred;
+            if (pick == null) {
+                continue;
+            }
+            picks.deferred = null;
+            // 重生或下线后的旧对象不再代它报价。
+            if (server.getPlayerList().getPlayer(entry.getKey()) != picks.player) {
+                continue;
+            }
+            picks.window = window;
+            picks.used = 1;
+            pick(picks.player, pick);
+        }
+    }
+
+    /** 测试用：这位玩家是否还挂着交易窗口的刷新记录。 */
+    static boolean watching(UUID player) {
+        return WATCHERS.keySet().stream().anyMatch(watcher -> watcher.getUUID().equals(player));
     }
 
     /** 内容宿主完成交互准入后打开窗口。摊位身份和初始实物沿用交易服务。 */

@@ -1,5 +1,6 @@
 package dev.kizuna.meridian.currency;
 
+import dev.kizuna.meridian.protocol.pb.BodyMessages.MeridianOpeningStage;
 import dev.kizuna.meridian.inventory.MobInventories;
 import dev.kizuna.meridian.inventory.MobInventory;
 import dev.kizuna.meridian.vanilla.fabric.VanillaDamageFabric;
@@ -14,6 +15,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.ConversionParams;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EntityTypes;
@@ -30,6 +32,8 @@ import net.minecraft.world.level.portal.TeleportTransition;
 public final class MobPurseGameTest {
     private static final BlockPos SPAWN = new BlockPos(1, 1, 1);
     private static final int SKELETON_MAX = 3;
+    private static final int PIGLIN_MORTAL_MIN = 2;
+    private static final int PIGLIN_MORTAL_MAX = 10;
     private static final int WANDERING_MIN = 112;
     private static final int WANDERING_MAX = 235;
     private static final int TRUE_MIN = 1490;
@@ -54,10 +58,37 @@ public final class MobPurseGameTest {
     }
 
     @GameTest
+    public void convertedVillagerIsNotIssuedASecondPurse(GameTestHelper test) {
+        // 村民僵尸化、治愈换了实体：发过钱的记号跟着走，新实体不再发一份，免得反复转化刷钱。
+        var villager = spawn(test, EntityTypes.VILLAGER, "mortal");
+        pack(villager);
+        test.assertTrue(villager.hasAttached(MobPurses.ISSUED), "村民没有领钱");
+        var emptied = MobInventories.open(villager);
+        for (int slot = 0; slot < MobInventory.SIZE; slot++) {
+            emptied.extract(slot, Integer.MAX_VALUE);
+        }
+        var zombie = villager.convertTo(EntityTypes.ZOMBIE_VILLAGER,
+                ConversionParams.single(villager, true /* keepEquipment */, true /* preserveCanPickUpLoot */),
+                converted -> { });
+        test.assertTrue(zombie != null, "村民没有转成僵尸村民");
+        test.assertTrue(zombie.hasAttached(MobPurses.ISSUED), "僵尸化后的新实体丢了发钱记号");
+        test.assertTrue(value(pack(zombie)) == 0, "僵尸化后又发了一份钱：" + value(pack(zombie)));
+        var cured = zombie.convertTo(EntityTypes.VILLAGER,
+                ConversionParams.single(zombie, true /* keepEquipment */, true /* preserveCanPickUpLoot */),
+                converted -> { });
+        test.assertTrue(cured.hasAttached(MobPurses.ISSUED) && value(pack(cured)) == 0, "治愈后又发了一份钱");
+        test.succeed();
+    }
+
+    @GameTest
     public void mortalAndExcludedMobsFollowTable(GameTestHelper test) {
-        var skeleton = test.spawn(EntityTypes.SKELETON, SPAWN);
-        test.assertTrue(VanillaDamageFabric.inspectBody(skeleton).isEmpty(), "夹具骷髅已有身体");
-        assertBand(test, skeleton, 1, SKELETON_MAX);
+        // 表里各族都已登记成类人物种，生来有身体；凡人档就是有身体、一条脉都没开。
+        var piglin = spawn(test, EntityTypes.PIGLIN, "mortal");
+        var body = VanillaDamageFabric.inspectBody(piglin);
+        test.assertTrue(body.isPresent(), "未建立凡人夹具身体");
+        test.assertTrue(body.get().getMeridianStatesList().stream()
+                .noneMatch(state -> state.getOpening().getStage() == MeridianOpeningStage.OPENED), "凡人夹具已开脉");
+        assertBand(test, piglin, PIGLIN_MORTAL_MIN, PIGLIN_MORTAL_MAX);
         var pig = test.spawn(EntityTypes.PIG, SPAWN);
         test.assertTrue(!MobInventories.supports(pig) && !pig.hasAttached(MobPurses.ISSUED), "猪领到了钱囊");
         System.out.println("PURSE_TEST_OK mortal_and_excluded_mobs_follow_table");

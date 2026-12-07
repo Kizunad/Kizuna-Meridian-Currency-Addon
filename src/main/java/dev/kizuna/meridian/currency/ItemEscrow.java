@@ -27,13 +27,16 @@ public final class ItemEscrow {
         if (goods.isEmpty() || goods.size() > SLOTS || goods.stream().anyMatch(ItemStack::isEmpty)) {
             throw new IllegalArgumentException("托管货物须为 1–" + SLOTS + " 栈非空实物");
         }
-        var existing = service.receipt(operation);
-        if (existing.isPresent()) {
-            return existing.get();
-        }
         var stored = goods.stream().map(ItemStack::copy).toList();
         var order = new CurrencyService.Order("item_escrow_deposit", escrow.toString(), "", stored.size(),
                 describe(stored));
+        var existing = service.receipt(operation);
+        if (existing.isPresent()) {
+            // 重试只认同一笔：付出方、托管匣和货物都对得上才返回原回执，否则是操作号撞了别的意图。
+            var parties = new CurrencyService.Parties(from.id(), till(escrow).id());
+            requireSame(existing.get(), parties, order);
+            return existing.get();
+        }
         var quote = service.transfer(from, till(escrow), slots -> {
             var taken = new ArrayList<ItemStack>();
             for (var stack : stored) {
@@ -49,7 +52,15 @@ public final class ItemEscrow {
     public CurrencyService.Receipt claim(UUID operation, UUID escrow, CurrencyAccount to) {
         var existing = service.receipt(operation);
         if (existing.isPresent()) {
-            return existing.get();
+            // 领完后匣已空，货物无从重算；核对种类、托管匣和领取方，对不上就是操作号撞了别的意图。
+            var receipt = existing.get();
+            var parties = new CurrencyService.Parties(till(escrow).id(), to.id());
+            var order = receipt.order();
+            if (!order.kind().equals("item_escrow_claim") || !order.source().equals(escrow.toString())
+                    || !receipt.parties().equals(parties)) {
+                throw new TradeRejected(TradeRejected.Reason.OPERATION_CONFLICT);
+            }
+            return receipt;
         }
         var held = contents(escrow);
         if (held.isEmpty()) {
@@ -85,6 +96,13 @@ public final class ItemEscrow {
 
     private CurrencyAccount till(UUID escrow) {
         return service.openTill(escrow, Collections.nCopies(SLOTS, ItemStack.EMPTY));
+    }
+
+    private static void requireSame(CurrencyService.Receipt receipt, CurrencyService.Parties parties,
+                                    CurrencyService.Order order) {
+        if (!receipt.parties().equals(parties) || !receipt.order().equals(order)) {
+            throw new TradeRejected(TradeRejected.Reason.OPERATION_CONFLICT);
+        }
     }
 
     private String describe(List<ItemStack> goods) {

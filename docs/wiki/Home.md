@@ -40,8 +40,9 @@
 4. 用 `confirm(player, ticket)` 确认；重传沿用同一个凭据。已成交返回原回执。未成交时复核
    玩家、演员、距离、宿主授权、货单与双方实物版本，过期须再次选货。其他观察者可用
    `view` 刷新余量并比较钱匣水位。关窗调用 `close(player, sessionId)`。
-5. 世界目录 `meridian_currency/merchant-tickets/` 为每位玩家原子保存最近发出的凭据。
-   重连时由 `lastTicket(player)` 取回；已成交可取原回执，重启前只报价的订单须重新选货。
+5. 报价只留在内存；`confirm` 结算前，世界目录 `meridian_currency/merchant-tickets/` 为每位玩家原子保存这张凭据。
+   会话中 `lastTicket(player)` 给出当前报价的凭据，重连后给出最近提交确认的凭据；已成交可取原回执，只报价的订单须重新选货。
+   交易窗口的选货包按玩家限频：每个刷新周期（10 tick）即时报价 6 包，超出的只保留最后一包，到下个周期再报价。
 
 宿主在玩家与商人交互时调用 `TradeCounter.open(player, stall, greeting)`。此入口在服务端开匣并将当前货单发给玩家。窗口使用玩家选择的工作台外框，关闭、离开工作台或商人离场均释放会话。钱货明细来自服务端报价，货单或钱包变动后须重新看价，再确认成交。[窗口入口](../../src/main/java/dev/kizuna/meridian/currency/TradeCounter.java)
 

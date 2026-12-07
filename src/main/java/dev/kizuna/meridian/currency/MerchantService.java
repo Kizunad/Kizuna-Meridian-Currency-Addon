@@ -40,6 +40,7 @@ public final class MerchantService {
         final CurrencyAccount till;
         int sequence = -1;
         Pending pending;
+        Ticket persisted;
 
         Session(ServerPlayer owner, Stall stall, CurrencyAccount till) {
             this.owner = owner;
@@ -126,9 +127,7 @@ public final class MerchantService {
         };
         var branch = offer.id().withPrefix(page.name().toLowerCase(java.util.Locale.ROOT) + "/");
         var ticket = new Ticket(session.id, branch, session.sequence);
-        var owner = player.getUUID();
-        var binding = new Issued(owner, session.stall.id(), ticket, ticket.operation(owner));
-        persist(binding);
+        // 报价只留在内存；确认前才落盘凭据，加减份数不写盘。
         session.pending = new Pending(ticket, quote);
         return new Quoted(ticket, total, quote.money());
     }
@@ -164,11 +163,17 @@ public final class MerchantService {
         if (pending == null || !pending.ticket().equals(ticket)) {
             throw new TradeRejected(TradeRejected.Reason.STALE);
         }
+        // 结算前落盘凭据，断线重连可凭它查回执；同一凭据重试不再写盘。
+        if (!ticket.equals(session.persisted)) {
+            var owner = player.getUUID();
+            persist(new Issued(owner, session.stall.id(), ticket, operation));
+            session.persisted = ticket;
+        }
         return currency.settle(operation, pending.quote());
     }
 
     private void persist(Issued binding) {
-        // 每个玩家只保留最后发出的未决凭据；旧已决凭据可由玩家身份直接定位货币流水。
+        // 每个玩家只保留最后提交确认的凭据；旧已决凭据可由玩家身份直接定位货币流水。
         try {
             CurrencyJournal.publish(issued.resolve(binding.owner() + ".json"), JSON.toJson(binding));
         } catch (IOException error) {
@@ -176,10 +181,14 @@ public final class MerchantService {
         }
     }
 
-    /** 重连后可取回最近一次已发出的凭据，查成交回执或重新选货。 */
+    /** 会话中取当前报价的凭据；重连后取最近提交确认的凭据，查成交回执或重新选货。 */
     public Optional<Ticket> lastTicket(ServerPlayer player) {
         requireOnline(player);
         var owner = player.getUUID();
+        var session = sessions.get(owner);
+        if (session != null && session.owner == player && session.pending != null) {
+            return Optional.of(session.pending.ticket());
+        }
         var path = issued.resolve(owner + ".json");
         if (!Files.exists(path)) {
             return Optional.empty();

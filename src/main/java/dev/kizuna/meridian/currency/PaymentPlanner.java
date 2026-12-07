@@ -8,6 +8,12 @@ import net.minecraft.world.item.ItemStack;
 /** 每种面额的净件数为正表示付款，为负表示用钱匣现有的实物找零。 */
 final class PaymentPlanner {
     private record Stock(CurrencyCatalog.Coin coin, int payment, int refund) {}
+    // 报价在主线程上跑。背囊和钱匣都满时，几乎每个组合都要试放一遍才被判收不下，
+    // 穷举下去一次报价能卡几秒；所以每次报价的搜索结点和试放次数都有上限，用完就按已知结果收手。
+    static final int NODE_LIMIT = 2048;
+    static final int DELIVERY_LIMIT = 32;
+    private int nodesLeft = NODE_LIMIT;
+    private int deliveriesLeft = DELIVERY_LIMIT;
     private final SettlementPlan.Wallets wallets;
     private final ItemStack goods;
     private final List<Stock> stock;
@@ -59,6 +65,9 @@ final class PaymentPlanner {
         if (exact != null) {
             return exact;
         }
+        if (exhausted()) {
+            throw new TradeRejected(refusal);
+        }
         var best = search(0, price, change[0]);
         if (best == null) {
             throw new TradeRejected(refusal);
@@ -66,7 +75,7 @@ final class PaymentPlanner {
         // 有零钱可找时选实物找零总值最小的一组，避免拿走多余的大锭再等额退钱。
         long low = 1;
         long high = refundValue(best) - 1;
-        while (low <= high) {
+        while (low <= high && !exhausted()) {
             long limit = low + ((high - low) >>> 1);
             var candidate = search(0, price, limit);
             if (candidate == null) {
@@ -76,7 +85,20 @@ final class PaymentPlanner {
                 high = refundValue(candidate) - 1;
             }
         }
+        // 额度用完时 best 仍是一组能交割的方案，只是找零未必最少。
         return best;
+    }
+
+    int nodesUsed() {
+        return NODE_LIMIT - nodesLeft;
+    }
+
+    int deliveriesUsed() {
+        return DELIVERY_LIMIT - deliveriesLeft;
+    }
+
+    private boolean exhausted() {
+        return nodesLeft <= 0 || deliveriesLeft <= 0;
     }
 
     private long refundValue(SettlementPlan plan) {
@@ -89,6 +111,10 @@ final class PaymentPlanner {
     }
 
     private SettlementPlan search(int index, long remaining, long budget) {
+        if (exhausted()) {
+            return null;
+        }
+        nodesLeft--;
         long capacity = Math.min(budget, change[index]);
         if (remaining > maximum[index] || remaining < -capacity) {
             return null;
@@ -127,6 +153,7 @@ final class PaymentPlanner {
     }
 
     private SettlementPlan tryDelivery() {
+        deliveriesLeft--;
         var debit = new ArrayList<CurrencyCatalog.Bundle>();
         var changeDue = new ArrayList<CurrencyCatalog.Bundle>();
         for (int index = 0; index < counts.length; index++) {
