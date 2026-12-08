@@ -16,6 +16,9 @@
       "dev.kizuna.meridian.currency.PaymentPlannerLoadGameTest",
       "dev.kizuna.meridian.currency.MobPurseGameTest",
       "dev.kizuna.meridian.currency.CorpsePurseGameTest"
+    ],
+    "meridian_health_host": [
+      "dev.kizuna.meridian.currency.PurseConflictHost"
     ]
   },
   "depends": {

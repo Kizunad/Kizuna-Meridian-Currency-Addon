@@ -2,6 +2,7 @@ package dev.kizuna.meridian.currency;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import dev.kizuna.meridian.vanilla.fabric.VanillaDamageFabric;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -17,9 +18,13 @@ import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.monster.PatrollingMonster;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** 每种面额独立抽件数，区间两端都可取到。 */
 record PurseTable(Map<EntityType<?>, Bands> profiles, Bands leaderBonus) {
+    private static final Logger LOGGER = LoggerFactory.getLogger("meridian_currency");
+
     private static final Identifier FILE = Identifier.parse("meridian_currency:mob_purses.json");
     private static final int MAX_COUNT = 1024;
 
@@ -93,7 +98,14 @@ record PurseTable(Map<EntityType<?>, Bands> profiles, Bands leaderBonus) {
         if (profile == null) {
             return List.of();
         }
-        var tier = PurseTier.read(mob);
+        PurseTier tier;
+        try {
+            tier = PurseTier.read(mob);
+        } catch (VanillaDamageFabric.BodyClaimConflict conflict) {
+            // 身体归属是宿主之间的错，钱袋只是旁观：这只不发，不把服务器带崩。
+            LOGGER.warn("身体认领冲突，这只生物不发随身钱财 {}", conflict.getMessage());
+            return List.of();
+        }
         var rolls = new ArrayList<>(profile.forTier(tier));
         if (mob instanceof PatrollingMonster patrol && patrol.isPatrolLeader()
                 || mob.entityTags().contains("meridian_currency.purse_leader")) {

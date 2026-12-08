@@ -255,6 +255,29 @@ public final class MobPurseGameTest {
         return mob;
     }
 
+    @GameTest
+    public void claimConflictSkipsPurseWithoutCrash(GameTestHelper test) {
+        // 两家宿主都认领这只掠夺者：钱袋只是旁观，这只不发、不抛，服务器照常走。
+        var pillager = spawn(test, EntityTypes.PILLAGER, "wandering_qi");
+        var body = VanillaDamageFabric.inspectBody(pillager);
+        test.assertTrue(body.isPresent(), "未建立游炁夹具身体");
+        String id = pillager.getStringUUID();
+        PurseConflictHost.claim(id, body.get());
+        List<ItemStack> contents;
+        int reads;
+        try {
+            contents = pack(pillager);
+        } finally {
+            reads = PurseConflictHost.release(id);
+            pillager.discard();
+        }
+        test.assertTrue(reads > 0, "钱袋发放没有读到身体，冲突没有发生");
+        test.assertTrue(value(contents) == 0, "认领冲突的生物不应发随身钱财");
+        test.assertTrue(pillager.hasAttached(MobPurses.ISSUED), "冲突后应记为已处理，不再反复读身体");
+        System.out.println("PURSE_TEST_OK claim_conflict_skips_purse_without_crash");
+        test.succeed();
+    }
+
     private static void assertBand(GameTestHelper test, Mob mob, long min, long max) {
         long amount = value(pack(mob));
         test.assertTrue(amount >= min && amount <= max, mob.getType() + " 随身 " + amount + " 文，应为 " + min + "–" + max);
