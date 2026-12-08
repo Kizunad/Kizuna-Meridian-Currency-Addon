@@ -34,6 +34,36 @@ public final class CurrencyGameTest {
     private static final ResourceKey<Dialog> GUIDE = ResourceKey.create(Registries.DIALOG, id("currency_guide"));
 
     @GameTest
+    public void silverUnitsAgreeAndShortFundsSayWhereTheMoneyMustBe(GameTestHelper test) throws Exception {
+        // 走查 D16：碎银按「钱」计、银锭按「两」计，处处一个叫法；钱不够时说清楚放在背包、背篓、箱子里的不算。
+        for (String locale : List.of("zh_cn", "en_us")) {
+            com.google.gson.JsonObject lang;
+            try (var in = CurrencyGameTest.class.getResourceAsStream("/assets/meridian_currency/lang/" + locale + ".json")) {
+                lang = com.google.gson.JsonParser.parseReader(
+                        new java.io.InputStreamReader(in, java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
+            }
+            String fragment = lang.get("trade.meridian_currency.silver_fragment.count").getAsString();
+            String units = lang.get("currency.meridian_currency.silver.units").getAsString();
+            String major = lang.get("currency.meridian_currency.silver.major").getAsString();
+            String mixed = lang.get("currency.meridian_currency.silver.mixed").getAsString();
+            test.assertTrue(fragment.equals(units), locale + " 碎银件数和银价的「钱」叫法不一：" + fragment + " / " + units);
+            test.assertTrue(mixed.equals(major + " " + units),
+                    locale + " 两、钱混写和单写对不上：" + mixed);
+            String funds = lang.get("trade.meridian_currency.funds").getAsString();
+            if (locale.equals("zh_cn")) {
+                for (String unit : List.of(fragment, units, major, mixed)) {
+                    test.assertTrue(!unit.contains("份") && !unit.contains("钱银") && !unit.contains("两银"),
+                            "银的单位还混着旧叫法：" + unit);
+                }
+                test.assertTrue(funds.contains("背包") && funds.contains("身上"), "钱不够没说清放在哪儿不算：" + funds);
+            } else {
+                test.assertTrue(funds.contains("backpack"), "钱不够没说清放在哪儿不算：" + funds);
+            }
+        }
+        test.succeed();
+    }
+
+    @GameTest
     public void guideSitsInThePauseMenuNotOnTheQuickActionsKey(GameTestHelper test) {
         // 原版快捷操作键默认 G，和守式同键；图鉴改由暂停菜单的按钮打开，不再登记在快捷操作里。
         var guide = test.getLevel().registryAccess().lookupOrThrow(Registries.DIALOG).getOrThrow(GUIDE);
