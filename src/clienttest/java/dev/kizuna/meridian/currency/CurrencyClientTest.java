@@ -2,12 +2,15 @@ package dev.kizuna.meridian.currency;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Stream;
 import net.fabricmc.fabric.api.client.creativetab.v1.FabricCreativeModeInventoryScreen;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.screenshot.TestScreenshotOptions;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.AbstractButton;
+import net.minecraft.client.gui.components.events.ContainerEventHandler;
+import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
@@ -23,6 +26,7 @@ import net.minecraft.world.level.GameType;
 import org.lwjgl.glfw.GLFW;
 
 public final class CurrencyClientTest implements FabricClientGameTest {
+    private static final String CUSTOM_OPTIONS = "menu.custom_options";
     private static final int PRICE = 120;
     private static final int SILVER_CHANGE = 8;
     private static final int FULL_STACK = 64;
@@ -58,11 +62,15 @@ public final class CurrencyClientTest implements FabricClientGameTest {
                 }
             });
 
-            // 图鉴在暂停菜单里：按钮写图鉴的标题，按下去打开图鉴。
+            // 图鉴在暂停菜单里：装配里不止一个附属往暂停菜单加对话框，原版收进「自定义选项…」二级入口；
+            // 点进去按钮写图鉴的标题，按下去打开图鉴。
             context.runOnClient(client -> client.pauseGame(false /* pauseOnly */));
             context.waitFor(client -> client.gui.screen() instanceof PauseScreen);
             context.takeScreenshot(TestScreenshotOptions.of("currency-pause-menu").disableCounterPrefix());
-            context.runOnClient(client -> guideButton(client).onPress(new KeyEvent(GLFW.GLFW_KEY_ENTER, 0, 0)));
+            context.runOnClient(client -> press(client, Component.translatable(CUSTOM_OPTIONS).getString()));
+            context.waitFor(client -> client.gui.screen() != null && !(client.gui.screen() instanceof PauseScreen));
+            context.takeScreenshot(TestScreenshotOptions.of("currency-custom-options").disableCounterPrefix());
+            context.runOnClient(client -> press(client, guideTitle()));
             context.waitFor(client -> client.gui.screen() != null && client.gui.screen().getTitle().getString()
                     .equals(guideTitle()));
             context.takeScreenshot(TestScreenshotOptions.of("currency-guide").disableCounterPrefix());
@@ -73,13 +81,23 @@ public final class CurrencyClientTest implements FabricClientGameTest {
         return Component.translatable("guide.meridian_currency.title").getString();
     }
 
-    private static AbstractButton guideButton(Minecraft client) {
-        return client.gui.screen().children().stream()
-                .filter(AbstractButton.class::isInstance)
-                .map(AbstractButton.class::cast)
-                .filter(button -> button.getMessage().getString().equals(guideTitle()))
+    private static void press(Minecraft client, String label) {
+        // 二级列表的按钮套在滚动容器里，要往下找。
+        buttons(client.gui.screen().children())
+                .filter(button -> button.getMessage().getString().equals(label))
                 .findFirst()
-                .orElseThrow(() -> new AssertionError("暂停菜单里没有图鉴按钮"));
+                .orElseThrow(() -> new AssertionError(client.gui.screen().getTitle().getString()
+                        + " 里没有按钮 " + label))
+                .onPress(new KeyEvent(GLFW.GLFW_KEY_ENTER, 0, 0));
+    }
+
+    private static Stream<AbstractButton> buttons(List<? extends GuiEventListener> widgets) {
+        return widgets.stream().flatMap(widget -> {
+            if (widget instanceof AbstractButton button) {
+                return Stream.of(button);
+            }
+            return widget instanceof ContainerEventHandler container ? buttons(container.children()) : Stream.empty();
+        });
     }
 
     private static void showMoney(Minecraft client) {
