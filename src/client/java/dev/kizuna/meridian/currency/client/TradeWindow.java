@@ -9,8 +9,10 @@ import dev.kizuna.meridian.currency.TradeWire;
 import io.wispforest.owo.ui.base.BaseUIComponent;
 import io.wispforest.owo.ui.core.OwoUIGraphics;
 import io.wispforest.owo.ui.core.Sizing;
+import java.text.BreakIterator;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
@@ -18,6 +20,7 @@ import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.locale.Language;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.FormattedText;
 import net.minecraft.util.ARGB;
 import net.minecraft.world.item.ItemStack;
 
@@ -53,6 +56,12 @@ final class TradeWindow extends BaseUIComponent {
     private int visible;
     private Rect listArea;
     private boolean details;
+    // 验收读取本帧实际画出的提示行、商品标题、被裁掉的文字和钱袋栏上沿。
+    final List<String> clipped = new ArrayList<>();
+    List<String> noticeLines = List.of();
+    List<String> headingLines = List.of();
+    Rect noticeArea;
+    int walletTop;
 
     record Target(String name, Rect rect, Runnable action) {}
 
@@ -72,6 +81,10 @@ final class TradeWindow extends BaseUIComponent {
         // 货单遮住世界中的姓名牌，窗框仍使用工作区主题。
         context.fill(x, y, x + width, y + height, ARGB.opaque(runtime.color(ThemeTokens.PANEL)));
         targets.clear();
+        clipped.clear();
+        noticeLines = List.of();
+        headingLines = List.of();
+        noticeArea = null;
         listArea = null;
         int right = x + width - PAD;
         int left = x + PAD;
@@ -90,7 +103,8 @@ final class TradeWindow extends BaseUIComponent {
             fill(new Rect(middle, body, 1, bottom - body), ThemeTokens.BORDER);
             detail(middle + PAD, right, body);
         }
-        wallet(left, right, bottom + GAP);
+        walletTop = bottom + GAP;
+        wallet(left, right, walletTop);
         graphics = null;
     }
 
@@ -129,6 +143,11 @@ final class TradeWindow extends BaseUIComponent {
 
     private void list(int left, int right, int top, int bottom) {
         int priceWidth = Math.max(TAB, (right - left) / PRICE_COLUMN_FRACTION);
+        var rows = session.rows();
+        // 价格不能裁：少一截就成了别的数，列宽跟着最长的价钱走。
+        for (var row : rows) {
+            priceWidth = Math.max(priceWidth, font.width(row.price()) + GAP);
+        }
         int stockWidth = TAB;
         int priceX = right - priceWidth;
         int stockX = priceX - stockWidth;
@@ -136,7 +155,6 @@ final class TradeWindow extends BaseUIComponent {
         text(label("remaining").getString(), stockX, top, stockWidth, MUTED);
         right(label("price").getString(), priceX, right, top, MUTED);
         int start = top + LINE;
-        var rows = session.rows();
         listArea = new Rect(left, start, right - left, Math.max(1, bottom - start));
         visible = Math.max(1, listArea.height() / ROW);
         first = Math.clamp(first, 0, Math.max(0, rows.size() - visible));
@@ -213,8 +231,13 @@ final class TradeWindow extends BaseUIComponent {
         var rows = session.rows();
         if (!rows.isEmpty()) {
             var selected = rows.get(session.row);
-            right(selected.goods().getHoverName().getString(), nameX, right, top, MUTED);
-            int content = top + LINE + GAP;
+            var heading = wrap(selected.goods().getHoverName(), right - nameX);
+            for (int i = 0; i < heading.size(); i++) {
+                var line = heading.get(i);
+                line(line, right - font.width(line), top + i * LINE, MUTED);
+            }
+            headingLines = heading.stream().map(FormattedText::getString).toList();
+            int content = top + Math.max(1, heading.size()) * LINE + GAP;
             quantity(left, right, content, selected);
             quote(left, right, content);
         }
@@ -225,6 +248,7 @@ final class TradeWindow extends BaseUIComponent {
         int totalY = content + BUTTON + GAP;
         int debitY = totalY + PAYMENT_LINE;
         text(label("total").getString(), left, totalY, TAB, MUTED);
+        int below = PAYMENT_LINE + LINE;
         if (bill != null) {
             var total = bill.total().copy().withStyle(ChatFormatting.BOLD).withColor(PRICE_COLOR);
             amount(total, left + TAB, right, totalY);
@@ -234,9 +258,19 @@ final class TradeWindow extends BaseUIComponent {
                 paymentY += PAYMENT_LINE;
             }
         } else {
-            text(session.notice.getString(), left, debitY, right - left, ACCENT);
+            var notice = wrap(session.notice, right - left);
+            for (int i = 0; i < notice.size(); i++) {
+                line(notice.get(i), left, debitY + i * LINE, ACCENT);
+            }
+            noticeLines = notice.stream().map(FormattedText::getString).toList();
+            // 报价回来前提示为空，没有提示区域。
+            if (!notice.isEmpty()) {
+                noticeArea = new Rect(left, debitY, right - left, notice.size() * LINE);
+            }
+            // 提示超过原有两行空位时，按钮按实际行数下移。
+            below = Math.max(below, notice.size() * LINE);
         }
-        int confirmY = debitY + PAYMENT_LINE + LINE + GAP;
+        int confirmY = debitY + below + GAP;
         var confirm = new Rect(left, confirmY, right - left, BUTTON);
         if (session.notice.equals(label("stale")) || session.notice.equals(label("done"))) {
             button(confirm, "requote", ACCENT, session::request);
@@ -334,8 +368,11 @@ final class TradeWindow extends BaseUIComponent {
     }
 
     private void amount(Component amount, int left, int end, int top) {
-        var clipped = font.substrByWidth(amount, Math.max(1, end - left));
-        var value = Language.getInstance().getVisualOrder(clipped);
+        var shown = font.substrByWidth(amount, Math.max(1, end - left));
+        if (!shown.getString().equals(amount.getString())) {
+            clipped.add("price " + amount.getString() + " -> " + shown.getString());
+        }
+        var value = Language.getInstance().getVisualOrder(shown);
         int color = runtime.color(TEXT);
         if (runtime.uiVersion() == dev.kizuna.inventoryui.workspace.UiVersion.MODERN) {
             color = PRICE_COLOR;
@@ -348,10 +385,54 @@ final class TradeWindow extends BaseUIComponent {
         text(name, end - Math.min(font.width(name), available), top, available, color);
     }
 
+    /** 原版换行只认空格，中文整句会让句号单独掉到下一行；这里按中文断行规则分段，标点跟着前一个字走。 */
+    private List<FormattedText> wrap(Component value, int available) {
+        String text = value.getString();
+        var breaks = BreakIterator.getLineInstance(Locale.SIMPLIFIED_CHINESE);
+        breaks.setText(text);
+        var lines = new ArrayList<FormattedText>();
+        var line = new StringBuilder();
+        int start = 0;
+        for (int end = breaks.next(); end != BreakIterator.DONE; end = breaks.next()) {
+            String piece = text.substring(start, end);
+            start = end;
+            if (font.width((line + piece).strip()) <= available) {
+                line.append(piece);
+                continue;
+            }
+            push(lines, line);
+            // 单段比整行还宽时按字切。
+            piece.codePoints().forEach(codePoint -> {
+                if (font.width((line + Character.toString(codePoint)).strip()) > available) {
+                    push(lines, line);
+                }
+                line.appendCodePoint(codePoint);
+            });
+        }
+        push(lines, line);
+        return lines;
+    }
+
+    private static void push(List<FormattedText> lines, StringBuilder line) {
+        String done = line.toString().strip();
+        if (!done.isEmpty()) {
+            lines.add(FormattedText.of(done));
+        }
+        line.setLength(0);
+    }
+
+    private void line(FormattedText value, int left, int top, String color) {
+        var order = Language.getInstance().getVisualOrder(value);
+        graphics.text(font, order, left, top, runtime.color(color), false /* shadow */);
+    }
+
     private void text(String name, int left, int top, int available, String color) {
+        var shown = available > 0 ? font.plainSubstrByWidth(name, available) : "";
+        if (!shown.equals(name)) {
+            clipped.add(name + " -> " + shown);
+        }
         if (available > 0) {
-            graphics.text(font, font.plainSubstrByWidth(name, available), left, top, runtime.color(color),
-                    false /* shadow */);
+            graphics.text(font, shown, left, top, runtime.color(color), false /* shadow */);
         }
     }
 

@@ -39,6 +39,15 @@ public final class TradeWindowTest implements FabricClientGameTest {
     private static final int BALANCE_LIANG = 2;
     private static final int BALANCE_WEN = 212;
     private static final int TWO_TORCH_PRICE = 6;
+    private static final int MIN_SCREEN = 320;
+    private static final int MIN_SCREEN_TALL = 240;
+    private static final int FULL_WIDTH = 548;
+    private static final int FULL_HEIGHT = 252;
+    private static final int SPLIT_WIDTH = 374;
+    private static final int MAX_NOTICE_LINES = 3;
+    private static final List<String> NOTICES =
+            List.of("funds", "till_funds", "change_short", "space", "goods", "stale", "done");
+    private Language languageBefore;
     private record Size(String name, int width, int height) {}
     private ClientGameTestContext ctx;
     private TestServerContext server;
@@ -62,6 +71,7 @@ public final class TradeWindowTest implements FabricClientGameTest {
                 exercise();
             }
             classic();
+            notices();
         }
     }
 
@@ -254,6 +264,101 @@ public final class TradeWindowTest implements FabricClientGameTest {
         server.runOnServer(s -> fixture.actor.discard());
         ctx.waitFor(client -> module.view == null);
         pass("classic_factory_and_actor_close");
+    }
+
+    /** 每条提示和商品标题在三种窗口大小、两种语言下整句画出，不超右栏，也不压住按钮和钱袋栏。 */
+    private void notices() {
+        var failures = new java.util.ArrayList<String>();
+        for (var resolution : List.of(new Size("854", SMALL, SHORT), new Size("min320", MIN_SCREEN, MIN_SCREEN_TALL),
+                new Size("1280", WIDE, TALL))) {
+            size = resolution;
+            resize();
+            var fixture = open(Setup.FUNDS);
+            awaitNotice("funds");
+            ctx.runOnClient(client -> {
+                var manager = InventoryUiClient.runtime().workspace().windows();
+                var state = manager.snapshot().stream()
+                        .filter(win -> win.key().identity().equals(state().id.toString())).findFirst().orElseThrow();
+                manager.resize(state.key(), Integer.toString(FULL_WIDTH), Integer.toString(FULL_HEIGHT));
+            });
+            ctx.waitTicks(SETTLE);
+            shot("list-notice");
+            report("list");
+            if (ctx.computeOnClient(client -> module.view.width() < SPLIT_WIDTH)) {
+                click("counter:road");
+                awaitNotice("funds");
+            }
+            for (var key : NOTICES) {
+                ctx.runOnClient(client -> {
+                    state().bill = null;
+                    state().notice = TradeCounter.label(key);
+                });
+                ctx.waitTicks(SETTLE);
+                shot("notice-" + key);
+                checkNotice(key, "zh_cn", failures);
+                ctx.runOnClient(client -> {
+                    var original = Language.getInstance();
+                    client.getTutorial().setStep(net.minecraft.client.tutorial.TutorialSteps.NONE);
+                    Language.inject(ClientLanguage.loadFrom(client.getResourceManager(), List.of("en_us"),
+                            false /* defaultRightToLeft */));
+                    languageBefore = original;
+                });
+                ctx.waitTicks(SETTLE);
+                if (key.equals("funds")) {
+                    shot("notice-" + key + "-en");
+                }
+                checkNotice(key, "en_us", failures);
+                ctx.runOnClient(client -> Language.inject(languageBefore));
+            }
+            closeByTitle();
+            server.runOnServer(s -> fixture.actor.discard());
+        }
+        require(failures.isEmpty(), "trade_notice_fits: " + String.join("；", failures));
+        pass("trade_notice_fits");
+    }
+
+    private void report(String view) {
+        ctx.runOnClient(client -> System.out.println("TRADE_WINDOW_CLIPPED " + size.name() + " " + view + " "
+                + module.view.width() + "x" + module.view.height() + " " + module.view.clipped));
+    }
+
+    private void checkNotice(String key, String locale, List<String> failures) {
+        report(key + " " + locale);
+        ctx.runOnClient(client -> {
+            var view = module.view;
+            var area = view.noticeArea;
+            var where = size.name() + " " + locale + " " + key;
+            var button = view.target(key.equals("stale") || key.equals("done") ? "requote" : "purchase").rect();
+            var full = TradeCounter.label(key).getString().replace(" ", "");
+            var shown = String.join("", view.noticeLines).replace(" ", "");
+            if (!shown.equals(full)) {
+                failures.add(where + " 没画全：" + view.noticeLines);
+            }
+            var goods = view.session.rows().get(view.session.row).goods().getHoverName().getString();
+            if (!String.join("", view.headingLines).replace(" ", "").equals(goods.replace(" ", ""))) {
+                failures.add(where + " 商品标题没画全：" + view.headingLines);
+            }
+            for (var line : view.noticeLines) {
+                if (client.font.width(line) > area.width()) {
+                    failures.add(where + " 超宽：" + line);
+                }
+            }
+            for (var line : view.noticeLines) {
+                if (!line.isEmpty() && "，。、；：！？,.;:!?".indexOf(line.charAt(0)) >= 0) {
+                    failures.add(where + " 标点落在行首：" + view.noticeLines);
+                }
+            }
+            if (view.clipped.stream().anyMatch(text -> text.startsWith("price "))) {
+                failures.add(where + " 价钱被裁：" + view.clipped);
+            }
+            if (view.noticeLines.size() > MAX_NOTICE_LINES
+                    || area.y() + view.noticeLines.size() * client.font.lineHeight > button.y()) {
+                failures.add(where + " 提示压住按钮，行数 " + view.noticeLines.size());
+            }
+            if (button.y() + button.height() > view.walletTop) {
+                failures.add(where + " 按钮压住钱袋栏");
+            }
+        });
     }
 
     private void closeByTitle() {
