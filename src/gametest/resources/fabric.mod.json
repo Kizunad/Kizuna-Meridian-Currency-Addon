@@ -13,6 +13,7 @@
       "dev.kizuna.meridian.currency.MerchantCatalogGameTest",
       "dev.kizuna.meridian.currency.MerchantRestartGameTest",
       "dev.kizuna.meridian.currency.TradeCounterGameTest",
+      "dev.kizuna.meridian.currency.KeeperMeldGameTest",
       "dev.kizuna.meridian.currency.PaymentPlannerLoadGameTest",
       "dev.kizuna.meridian.currency.MobPurseGameTest",
       "dev.kizuna.meridian.currency.CorpsePurseGameTest"

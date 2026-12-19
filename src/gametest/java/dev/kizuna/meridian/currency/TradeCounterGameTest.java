@@ -54,9 +54,13 @@ public final class TradeCounterGameTest {
         var respawned = server.getPlayerList().respawn(f.player, false /* keepAllPlayerData */,
                 Entity.RemovalReason.KILLED);
         test.assertTrue(respawned != f.player, "重生没有换玩家对象");
+        // 原版收到重生包时由连接换上新玩家；这里直接调重生，得自己换，否则退场移走的是旧对象，
+        // 新玩家会一直留在世界里，把 128 格外别的用例的怪当成离人太远清掉。
+        f.player.connection.player = respawned;
         test.runAfterDelay(NEXT_WINDOW, () -> {
             test.assertTrue(!TradeCounter.watching(id), "重生后旧玩家对象的窗口记录还留着");
             f.close();
+            test.assertTrue(!test.getLevel().players().contains(respawned), "重生的玩家没有退场");
             test.succeed();
         });
     }

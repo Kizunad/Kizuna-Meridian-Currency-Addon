@@ -2,6 +2,7 @@ package dev.kizuna.meridian.currency;
 
 import com.google.gson.JsonObject;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -76,6 +77,15 @@ public final class CurrencyCatalog {
                 .filter(pair -> pair.input().item().equals(input) && pair.output().item().equals(output))
                 .findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("目录中没有这对拆兑"));
+    }
+
+    /** 小面额并成大面额的拆兑，并得最大的排在前。 */
+    List<Exchange> upward() {
+        return exchanges.stream()
+                .filter(pair -> denomination(pair.output().item()).value() > denomination(pair.input().item()).value())
+                .sorted(Comparator.comparingLong((Exchange pair) -> denomination(pair.output().item()).value())
+                        .reversed())
+                .toList();
     }
 
     private void addCurrency(JsonObject row) {

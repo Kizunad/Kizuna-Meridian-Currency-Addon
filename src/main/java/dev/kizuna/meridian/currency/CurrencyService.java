@@ -232,8 +232,16 @@ public final class CurrencyService {
         var currency = catalog.currency(price.currencyId());
         long amount = catalog.value(price);
         var wallets = new SettlementPlan.Wallets(buyer.slots(), seller.slots());
-        var planner = new PaymentPlanner(wallets, currency, goods);
-        var plan = planner.plan(amount);
+        SettlementPlan plan;
+        try {
+            plan = new PaymentPlanner(wallets, currency, goods).plan(amount);
+        } catch (TradeRejected rejected) {
+            if (rejected.reason() != TradeRejected.Reason.SPACE || !(payee instanceof CurrencyAccount.MobAccount)) {
+                throw rejected;
+            }
+            // 背囊只有十八格，八百文散铜钱就要占十三格。收不下时生意人把小钱并成钱串、碎银再入袋。
+            plan = PaymentPlanner.melding(wallets, currency, goods).plan(amount);
+        }
         String delivery = GsonHelper.toStableString(encode(goods));
         var order = new Order("sale", currency.id().toString(), "", price.units(), delivery);
         return new Quote(buyer, seller, plan, order);

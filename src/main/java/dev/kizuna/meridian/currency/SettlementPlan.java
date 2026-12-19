@@ -2,6 +2,7 @@ package dev.kizuna.meridian.currency;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.function.Predicate;
 import java.util.stream.IntStream;
@@ -24,6 +25,11 @@ record SettlementPlan(List<ItemStack> payer, List<ItemStack> payee, List<Currenc
 
     static SettlementPlan transfer(Wallets wallets, List<CurrencyCatalog.Bundle> debit,
                                    List<CurrencyCatalog.Bundle> change, ItemStack goods) {
+        return transfer(wallets, debit, change, goods, false /* meld */);
+    }
+
+    static SettlementPlan transfer(Wallets wallets, List<CurrencyCatalog.Bundle> debit,
+                                   List<CurrencyCatalog.Bundle> change, ItemStack goods, boolean meld) {
         var payee = copy(wallets.payee());
         var delivery = new ArrayList<ItemStack>();
         if (!goods.isEmpty()) {
@@ -32,7 +38,7 @@ record SettlementPlan(List<ItemStack> payer, List<ItemStack> payee, List<Currenc
         var demands = new ArrayList<Demand>();
         addDemands(demands, wallets.payer(), debit, Side.PAYER);
         addDemands(demands, payee, change, Side.PAYEE);
-        var packing = new Packing(new Wallets(wallets.payer(), payee), demands, delivery);
+        var packing = new Packing(new Wallets(wallets.payer(), payee), demands, delivery, meld);
         var result = packing.nextDemand(0);
         if (result == null) {
             throw new TradeRejected(TradeRejected.Reason.SPACE);
@@ -69,9 +75,10 @@ record SettlementPlan(List<ItemStack> payer, List<ItemStack> payee, List<Currenc
         pools.add(new Pool(stack, stack.getCount()));
     }
 
-    private record Packing(Wallets base, List<Demand> demands, List<ItemStack> goods, List<Pick> picks) {
-        Packing(Wallets base, List<Demand> demands, List<ItemStack> goods) {
-            this(base, demands, goods, new ArrayList<>());
+    private record Packing(Wallets base, List<Demand> demands, List<ItemStack> goods, boolean meld,
+                           List<Pick> picks) {
+        Packing(Wallets base, List<Demand> demands, List<ItemStack> goods, boolean meld) {
+            this(base, demands, goods, meld, new ArrayList<>());
         }
 
         Wallets nextDemand(int index) {
@@ -120,14 +127,76 @@ record SettlementPlan(List<ItemStack> payer, List<ItemStack> payee, List<Currenc
                     refund.addAll(take(payee, matches, pick.count()));
                 }
             }
+            if (!meld) {
+                return stow(payer, payee, refund, payment);
+            }
+            // 先只并收进来的钱，匣里留着散铜钱好找零；还放不下才连匣里的旧钱一起并。
+            var stowed = stow(payer, payee, refund, Meld.up(payment));
+            if (stowed != null) {
+                return stowed;
+            }
+            var pooled = new ArrayList<>(payment);
+            for (int slot = 0; slot < payee.size(); slot++) {
+                if (Meld.plainCoin(payee.get(slot))) {
+                    pooled.add(payee.set(slot, ItemStack.EMPTY));
+                }
+            }
+            return stow(payer, payee, refund, Meld.up(pooled));
+        }
+
+        private Wallets stow(List<ItemStack> payer, List<ItemStack> payee, List<ItemStack> refund,
+                             List<ItemStack> payment) {
+            var customer = copy(payer);
+            var keeper = copy(payee);
             try {
-                insert(payer, refund);
-                insert(payer, copy(goods));
-                insert(payee, payment);
-                return new Wallets(payer, payee);
+                insert(customer, copy(refund));
+                insert(customer, copy(goods));
+                insert(keeper, copy(payment));
+                return new Wallets(customer, keeper);
             } catch (TradeRejected noSpace) {
                 return null;
             }
+        }
+    }
+
+    /** 按目录登记的等值拆兑把小钱并成大面额；刻字、改名的钱原样留着。 */
+    private static final class Meld {
+        static boolean plainCoin(ItemStack stack) {
+            return !stack.isEmpty() && stack.getComponentsPatch().isEmpty() && CurrencyMod.catalog().denominations()
+                    .stream().anyMatch(coin -> coin.item().equals(BuiltInRegistries.ITEM.getKey(stack.getItem())));
+        }
+
+        static List<ItemStack> up(List<ItemStack> coins) {
+            var rest = new ArrayList<ItemStack>();
+            var plain = new LinkedHashMap<Identifier, Integer>();
+            for (var stack : coins) {
+                if (plainCoin(stack)) {
+                    plain.merge(BuiltInRegistries.ITEM.getKey(stack.getItem()), stack.getCount(), Math::addExact);
+                } else {
+                    rest.add(stack);
+                }
+            }
+            boolean changed = true;
+            while (changed) {
+                changed = false;
+                for (var rule : CurrencyMod.catalog().upward()) {
+                    int lots = plain.getOrDefault(rule.input().item(), 0) / rule.input().count();
+                    if (lots > 0) {
+                        plain.merge(rule.input().item(), -lots * rule.input().count(), Math::addExact);
+                        plain.merge(rule.output().item(), Math.multiplyExact(lots, rule.output().count()),
+                                Math::addExact);
+                        changed = true;
+                    }
+                }
+            }
+            plain.forEach((id, count) -> {
+                var item = BuiltInRegistries.ITEM.getOptional(id).orElseThrow();
+                int limit = new ItemStack(item).getMaxStackSize();
+                for (int left = count; left > 0; left -= limit) {
+                    rest.add(new ItemStack(item, Math.min(left, limit)));
+                }
+            });
+            return rest;
         }
     }
 

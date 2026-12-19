@@ -16,6 +16,7 @@ final class PaymentPlanner {
     private int deliveriesLeft = DELIVERY_LIMIT;
     private final SettlementPlan.Wallets wallets;
     private final ItemStack goods;
+    private final boolean meld;
     private final List<Stock> stock;
     private final long[] maximum;
     private final long[] change;
@@ -23,6 +24,17 @@ final class PaymentPlanner {
     private TradeRejected.Reason refusal = TradeRejected.Reason.CHANGE;
 
     PaymentPlanner(SettlementPlan.Wallets wallets, CurrencyCatalog.Currency currency, ItemStack goods) {
+        this(wallets, currency, goods, false /* meld */);
+    }
+
+    /** 收款方按目录拆兑把小钱并成大面额再入袋，总文数不变。 */
+    static PaymentPlanner melding(SettlementPlan.Wallets wallets, CurrencyCatalog.Currency currency, ItemStack goods) {
+        return new PaymentPlanner(wallets, currency, goods, true /* meld */);
+    }
+
+    private PaymentPlanner(SettlementPlan.Wallets wallets, CurrencyCatalog.Currency currency, ItemStack goods,
+                           boolean meld) {
+        this.meld = meld;
         this.wallets = wallets;
         this.goods = goods;
         this.stock = new ArrayList<>();
@@ -166,7 +178,7 @@ final class PaymentPlanner {
             }
         }
         try {
-            return SettlementPlan.transfer(wallets, debit, changeDue, goods);
+            return SettlementPlan.transfer(wallets, debit, changeDue, goods, meld);
         } catch (TradeRejected rejected) {
             refusal = rejected.reason();
             return null;
