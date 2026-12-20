@@ -17,6 +17,7 @@
   "trade.meridian_currency.till_funds": "货郎的钱不够。",
   "trade.meridian_currency.change_short": "这笔钱找不开。",
   "trade.meridian_currency.space": "背包已满，装不下钱币或货物。",
+  "trade.meridian_currency.till_space": "货郎的行囊满了，收不下。",
   "trade.meridian_currency.goods": "剩下的货不够了。",
   "trade.meridian_currency.stale": "货单已更新，请重新报价。",
   "trade.meridian_currency.done": "成交。",

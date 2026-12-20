@@ -7,6 +7,7 @@ import com.mojang.serialization.JsonOps;
 import java.nio.file.Path;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -89,6 +90,8 @@ public final class CurrencyService {
         }
     }
 
+    /** 查「谁放不下」时给付款方添的空格，够放下一份货和任何一种找零。 */
+    private static final int SPARE_SLOTS = 36;
     private static final Map<MinecraftServer, CurrencyService> SERVICES = new IdentityHashMap<>();
     private final MinecraftServer server;
     private final DynamicOps<JsonElement> ops;
@@ -232,19 +235,45 @@ public final class CurrencyService {
         var currency = catalog.currency(price.currencyId());
         long amount = catalog.value(price);
         var wallets = new SettlementPlan.Wallets(buyer.slots(), seller.slots());
+        boolean melds = payee instanceof CurrencyAccount.MobAccount;
         SettlementPlan plan;
         try {
-            plan = new PaymentPlanner(wallets, currency, goods).plan(amount);
+            plan = fit(wallets, currency, goods, amount, melds);
         } catch (TradeRejected rejected) {
-            if (rejected.reason() != TradeRejected.Reason.SPACE || !(payee instanceof CurrencyAccount.MobAccount)) {
+            if (rejected.reason() != TradeRejected.Reason.SPACE) {
                 throw rejected;
             }
-            // 背囊只有十八格，八百文散铜钱就要占十三格。收不下时生意人把小钱并成钱串、碎银再入袋。
-            plan = PaymentPlanner.melding(wallets, currency, goods).plan(amount);
+            throw new TradeRejected(TradeRejected.Reason.SPACE, full(wallets, currency, goods, amount, melds));
         }
         String delivery = GsonHelper.toStableString(encode(goods));
         var order = new Order("sale", currency.id().toString(), "", price.units(), delivery);
         return new Quote(buyer, seller, plan, order);
+    }
+
+    private static SettlementPlan fit(SettlementPlan.Wallets wallets, CurrencyCatalog.Currency currency, ItemStack goods,
+                                      long amount, boolean melds) {
+        try {
+            return new PaymentPlanner(wallets, currency, goods).plan(amount);
+        } catch (TradeRejected rejected) {
+            if (rejected.reason() != TradeRejected.Reason.SPACE || !melds) {
+                throw rejected;
+            }
+            // 背囊只有十八格，八百文散铜钱就要占十三格。收不下时生意人把小钱并成钱串、碎银再入袋。
+            return PaymentPlanner.melding(wallets, currency, goods).plan(amount);
+        }
+    }
+
+    /** 给付款方添足空格再算一遍：这样就成，是付款方放不下；还不成，是收款方放不下。 */
+    private static TradeRejected.Full full(SettlementPlan.Wallets wallets, CurrencyCatalog.Currency currency,
+                                           ItemStack goods, long amount, boolean melds) {
+        var roomy = new ArrayList<>(wallets.payer());
+        roomy.addAll(Collections.nCopies(SPARE_SLOTS, ItemStack.EMPTY));
+        try {
+            fit(new SettlementPlan.Wallets(roomy, wallets.payee()), currency, goods, amount, melds);
+            return TradeRejected.Full.PAYER;
+        } catch (TradeRejected still) {
+            return TradeRejected.Full.PAYEE;
+        }
     }
 
     /** 双方以指定组件和件数的实物互换；确认时沿用相同的流水和库存版本校验。 */

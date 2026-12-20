@@ -2,11 +2,14 @@ package dev.kizuna.meridian.currency.client;
 
 import dev.kizuna.inventoryui.client.ClientModule;
 import dev.kizuna.inventoryui.client.InventoryUiClient;
+import dev.kizuna.inventoryui.window.UiWindowDefinition;
+import dev.kizuna.inventoryui.window.UiWindowManager.Rect;
 import dev.kizuna.inventoryui.workspace.UiVersion;
 import dev.kizuna.meridian.currency.TradeCounter;
 import dev.kizuna.meridian.currency.TradeWire;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
@@ -39,6 +42,11 @@ public final class TradeWindowTest implements FabricClientGameTest {
     private static final int BALANCE_LIANG = 2;
     private static final int BALANCE_WEN = 212;
     private static final int TWO_TORCH_PRICE = 6;
+    private static final int BELOW_X = 46;
+    private static final int BELOW_Y = 270;
+    private static final int BELOW_WIDTH = 548;
+    private static final int BELOW_HEIGHT = 80;
+    private static final int SQUEEZED_HEIGHT = 61;
     private static final int MIN_SCREEN = 320;
     private static final int MIN_SCREEN_TALL = 240;
     private static final int FULL_WIDTH = 548;
@@ -46,7 +54,7 @@ public final class TradeWindowTest implements FabricClientGameTest {
     private static final int SPLIT_WIDTH = 374;
     private static final int MAX_NOTICE_LINES = 3;
     private static final List<String> NOTICES =
-            List.of("funds", "till_funds", "change_short", "space", "goods", "stale", "done");
+            List.of("funds", "till_funds", "change_short", "space", "till_space", "goods", "stale", "done");
     private Language languageBefore;
     private record Size(String name, int width, int height) {}
     private ClientGameTestContext ctx;
@@ -64,12 +72,15 @@ public final class TradeWindowTest implements FabricClientGameTest {
             server.runCommand("gamerule advance_time false");
             module = FabricLoader.getInstance().getEntrypoints("kizuna_inventory_ui", ClientModule.class).stream()
                     .filter(TradeModule.class::isInstance).map(TradeModule.class::cast).findFirst().orElseThrow();
+            // 放在最前：窄窗那一轮改过宽度，之后交易窗按玩家摆过的位置打开，不再自动落位。
+            crowded();
             for (var resolution : List.of(new Size("1280", WIDE, TALL), new Size("854", SMALL, SHORT),
                     new Size("narrow", SMALL, SHORT))) {
                 size = resolution;
                 resize();
                 exercise();
             }
+            squeezed();
             classic();
             notices();
         }
@@ -252,6 +263,60 @@ public final class TradeWindowTest implements FabricClientGameTest {
         server.waitFor(s -> CounterFixture.closed(s, id));
         server.runOnServer(s -> fixture.actor.discard());
         pass("stale_requires_new_quote");
+    }
+
+    /** 屏幕下方先摆一扇窗，再开交易窗：不崩，交易窗也不比自己声明的最小高矮。 */
+    private void crowded() {
+        size = new Size("crowded", WIDE, TALL);
+        resize();
+        ctx.runOnClient(client -> InventoryUiClient.runtime().openWorkspace());
+        ctx.waitTicks(SETTLE);
+        var below = ctx.computeOnClient(client -> {
+            var manager = InventoryUiClient.runtime().workspace().windows();
+            var definition = new UiWindowDefinition("meridian_currency_clienttest:below", "below", NARROW, BELOW_HEIGHT,
+                    Set.of(UiWindowDefinition.Capability.WINDOW));
+            var key = manager.key(definition.windowType(), "below");
+            manager.openOrFocus(definition, key, new Rect(BELOW_X, BELOW_Y, BELOW_WIDTH, BELOW_HEIGHT));
+            return key;
+        });
+        var fixture = open(Setup.STOCK);
+        awaitBill();
+        shot("buy");
+        ctx.runOnClient(client -> {
+            var manager = InventoryUiClient.runtime().workspace().windows();
+            require(manager.contains(below), "crowded_window_keeps_minimum: 下方那扇窗不在了，场景没摆成");
+            var state = manager.snapshot().stream().filter(win -> win.key().identity().equals(state().id.toString()))
+                    .findFirst().orElseThrow();
+            var bounds = state.bounds();
+            require(state.automaticBounds(), "crowded_window_keeps_minimum: 交易窗不是自动落位");
+            require(bounds.width() >= state.definition().minimumWidth()
+                    && bounds.height() >= state.definition().minimumHeight(),
+                    "crowded_window_keeps_minimum: 交易窗被压成 " + bounds);
+        });
+        closeByTitle();
+        ctx.runOnClient(client -> InventoryUiClient.runtime().workspace().windows().close(below));
+        server.runOnServer(s -> fixture.actor.discard());
+        pass("crowded_window_keeps_minimum");
+    }
+
+    /** 直接把正文压到各种矮高度和窄宽度，每一种都画一帧；开发环境画错会抛出来。 */
+    private void squeezed() {
+        size = new Size("squeezed", WIDE, TALL);
+        resize();
+        var fixture = open(Setup.STOCK);
+        awaitBill();
+        for (int wide : List.of(FULL_WIDTH, SPLIT_WIDTH, NARROW, CLOSE_INSET, 1)) {
+            for (int tall : List.of(1, CLOSE_INSET, SQUEEZED_HEIGHT, BELOW_HEIGHT)) {
+                ctx.runOnClient(client -> module.view.inflate(io.wispforest.owo.ui.core.Size.of(wide, tall)));
+                ctx.waitTicks(NOTCH);
+                ctx.runOnClient(client -> require(module.view.width() == wide && module.view.height() == tall,
+                        "squeezed_window_draws: 尺寸没压下去，" + module.view.width() + "x" + module.view.height()));
+            }
+        }
+        ctx.runOnClient(client -> client.gui.screen().onClose());
+        ctx.waitFor(client -> module.view == null);
+        server.runOnServer(s -> fixture.actor.discard());
+        pass("squeezed_window_draws");
     }
 
     private void classic() {

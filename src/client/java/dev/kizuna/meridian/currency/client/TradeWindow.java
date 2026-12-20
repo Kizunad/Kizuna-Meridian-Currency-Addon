@@ -13,6 +13,7 @@ import java.text.BreakIterator;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
@@ -23,6 +24,8 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.FormattedText;
 import net.minecraft.util.ARGB;
 import net.minecraft.world.item.ItemStack;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import static dev.kizuna.meridian.currency.TradeCounter.label;
 
@@ -46,6 +49,9 @@ final class TradeWindow extends BaseUIComponent {
     private static final String TEXT = ThemeTokens.TEXT;
     private static final String MUTED = ThemeTokens.MUTED_TEXT;
     private static final String ACCENT = ThemeTokens.ACCENT;
+    private static final Logger LOG = LoggerFactory.getLogger("meridian_currency");
+    private static final FrameGuard GUARD = new FrameGuard(FabricLoader.getInstance().isDevelopmentEnvironment(),
+            (entry, failure) -> LOG.warn("{}这一帧没画出来，同类错误只提示这一次", entry, failure));
 
     final TradeSession session;
     private final ClientRuntime runtime;
@@ -77,6 +83,17 @@ final class TradeWindow extends BaseUIComponent {
 
     @Override
     public void draw(OwoUIGraphics context, int mouseX, int mouseY, float partialTicks, float delta) {
+        if (!GUARD.draw("交易窗", () -> paint(context))) {
+            // 画到一半的内容盖掉，也不留能点的按钮；标题栏归工作台画，窗口照样能拖能关。
+            graphics = null;
+            listArea = null;
+            targets.clear();
+            context.nextStratum();
+            context.fill(x, y, x + width, y + height, ARGB.opaque(runtime.color(ThemeTokens.PANEL)));
+        }
+    }
+
+    private void paint(OwoUIGraphics context) {
         graphics = context;
         // 货单遮住世界中的姓名牌，窗框仍使用工作区主题。
         context.fill(x, y, x + width, y + height, ARGB.opaque(runtime.color(ThemeTokens.PANEL)));
@@ -88,6 +105,10 @@ final class TradeWindow extends BaseUIComponent {
         listArea = null;
         int right = x + width - PAD;
         int left = x + PAD;
+        if (right <= left) {
+            graphics = null;
+            return;
+        }
         int top = y + PAD;
         int bottom = y + height - PAD - WALLET;
         int body = header(left, right, top);
@@ -100,7 +121,10 @@ final class TradeWindow extends BaseUIComponent {
         } else {
             int middle = x + width / HALF;
             list(left, middle - PAD, body, bottom);
-            fill(new Rect(middle, body, 1, bottom - body), ThemeTokens.BORDER);
+            // 窗太矮时正文区没有高度，分隔线不画。
+            if (bottom > body) {
+                fill(new Rect(middle, body, 1, bottom - body), ThemeTokens.BORDER);
+            }
             detail(middle + PAD, right, body);
         }
         walletTop = bottom + GAP;

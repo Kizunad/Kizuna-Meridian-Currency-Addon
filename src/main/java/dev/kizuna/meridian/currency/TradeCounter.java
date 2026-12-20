@@ -135,7 +135,7 @@ public final class TradeCounter {
                     coins(movement.debit()), coins(movement.change()));
             reply(player, session, selection.sequence(), Component.empty(), Optional.of(bill));
         } catch (TradeRejected rejected) {
-            String reason = reason(rejected.reason(), selection.page());
+            String reason = reason(rejected, selection.page());
             reply(player, session, selection.sequence(), label(reason), Optional.empty());
         }
     }
@@ -197,11 +197,14 @@ public final class TradeCounter {
         return CurrencyService.get(player.level().getServer()).merchants();
     }
 
-    private static String reason(TradeRejected.Reason reason, MerchantOffers.Page page) {
-        return switch (reason) {
-            case FUNDS -> page == MerchantOffers.Page.BUY ? "funds" : "till_funds";
+    private static String reason(TradeRejected rejected, MerchantOffers.Page page) {
+        boolean buying = page == MerchantOffers.Page.BUY;
+        // 买货时生意人收款，卖货时生意人付款。
+        var merchant = buying ? TradeRejected.Full.PAYEE : TradeRejected.Full.PAYER;
+        return switch (rejected.reason()) {
+            case FUNDS -> buying ? "funds" : "till_funds";
             case CHANGE -> "change_short";
-            case SPACE -> "space";
+            case SPACE -> rejected.full() == merchant ? "till_space" : "space";
             case GOODS -> "goods";
             case STALE, OPERATION_CONFLICT -> "stale";
         };

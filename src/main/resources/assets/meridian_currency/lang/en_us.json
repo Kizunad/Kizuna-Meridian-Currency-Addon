@@ -17,6 +17,7 @@
   "trade.meridian_currency.till_funds": "The merchant hasn't enough money.",
   "trade.meridian_currency.change_short": "No change for this payment.",
   "trade.meridian_currency.space": "No room for the goods or money.",
+  "trade.meridian_currency.till_space": "The merchant has no room left to take this.",
   "trade.meridian_currency.goods": "There aren't enough goods left.",
   "trade.meridian_currency.stale": "Stock has changed. Select again.",
   "trade.meridian_currency.done": "Trade complete.",

@@ -111,6 +111,41 @@ public final class KeeperMeldGameTest {
         test.succeed();
     }
 
+    /** 收不下时说得出是谁的背囊满了，买和卖两个方向都要说对。 */
+    @GameTest
+    public void refusalNamesWhoseBagIsFull(GameTestHelper test) {
+        try (var f = new MerchantFixture(test)) {
+            var dirt = new ItemStack(Items.DIRT, FULL);
+            f.carry(copper(800));
+            f.open(shelf(0, 0));
+            full(test, TradeRejected.Full.PAYEE, () -> f.currency.quote(f.purse(), f.till(),
+                    new Price(COPPER, 800), new ItemStack(Items.BOOK)));
+            // 客人整叠铜钱只付一部分，别的格子全占着：货没处放。
+            f.carry(padded(MobInventory.SIZE, stack(CASH, FULL)).stream()
+                    .map(slot -> slot.isEmpty() ? dirt.copy() : slot).toArray(ItemStack[]::new));
+            f.open(shelf(1, MobInventory.SIZE));
+            full(test, TradeRejected.Full.PAYER, () -> f.currency.quote(f.purse(), f.till(),
+                    new Price(COPPER, 10), new ItemStack(Items.BOOK)));
+            // 反过来由掌柜付钱收货：掌柜的格子占满，又没有一格腾得出来。
+            f.carry(new ItemStack(Items.STICK));
+            f.open(shelf(2, 0));
+            full(test, TradeRejected.Full.PAYER, () -> f.currency.quote(f.till(), f.purse(),
+                    new Price(COPPER, 10), new ItemStack(Items.STICK)));
+        }
+        test.succeed();
+    }
+
+    private static void full(GameTestHelper test, TradeRejected.Full expected, Runnable quote) {
+        try {
+            quote.run();
+        } catch (TradeRejected rejected) {
+            test.assertTrue(rejected.reason() == TradeRejected.Reason.SPACE && rejected.full() == expected,
+                    "该说 " + expected + "，说成 " + rejected.reason() + "/" + rejected.full());
+            return;
+        }
+        throw new AssertionError("该拒绝的成交了：" + expected);
+    }
+
     @GameTest
     public void markedCoinsAreNeverMelded(GameTestHelper test) {
         try (var f = new MerchantFixture(test)) {
