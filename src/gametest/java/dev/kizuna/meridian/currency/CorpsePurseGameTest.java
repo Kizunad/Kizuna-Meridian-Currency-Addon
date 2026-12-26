@@ -33,7 +33,6 @@ import net.minecraft.world.phys.Vec3;
 public final class CorpsePurseGameTest {
     private static final Vec3i TEMPLATE_SIZE = new Vec3i(1, 3, 1);
     private static final int HOST_TICKS = 2;
-    private static final int MORTAL_MAX = 5;
 
     @GameTest
     public void eggZombieAndStructureHuskKeepTheirOwnBodyAfterPayout(GameTestHelper test) {
@@ -41,8 +40,8 @@ public final class CorpsePurseGameTest {
         var zombie = hatchZombie(test, origin);
         var husk = placeHusk(test, origin.east().above());
         var corpses = List.of(zombie, husk);
-        int eggMoney = openingMoney(test, zombie);
-        int structureMoney = openingMoney(test, husk);
+        assertEmptyPurse(test, zombie);
+        assertEmptyPurse(test, husk);
         test.runAfterDelay(HOST_TICKS, () -> {
             // 让尸修的真实服务端 tick 先查身体，再核所属 UUID 及背囊实物。
             for (var mob : corpses) {
@@ -51,7 +50,7 @@ public final class CorpsePurseGameTest {
                 test.assertTrue(owner.filter(mob.getUUID()::equals).isPresent(), "尸修每刻更新未绑定本体身份");
                 test.assertTrue(VanillaDamageFabric.inspectBody(mob).isPresent(), "健康桥读不到已绑定的尸身");
             }
-            test.assertTrue(copper(zombie) == eggMoney && copper(husk) == structureMoney, "建身后钱数改变");
+            test.assertTrue(copper(zombie) == 0 && copper(husk) == 0, "凡人僵尸建身后多出了钱");
             System.out.println("PURSE_TEST_OK egg_zombie_and_structure_husk_keep_their_own_body_after_payout");
             test.succeed();
         });
@@ -77,7 +76,7 @@ public final class CorpsePurseGameTest {
         test.assertTrue(level.addFreshEntity(source), "模板源尸壳未入场");
         var template = new StructureTemplate();
         try {
-            test.assertTrue(copper(source) > 0, "模板源尸壳未领钱");
+            assertEmptyPurse(test, source);
             test.assertTrue(!save(source).contains("meridian_humanoid"), "钱囊抢先给模板源尸壳创建了身体");
             template.fillFromWorld(level, origin, TEMPLATE_SIZE, true /* includeEntities */, List.of());
         } finally {
@@ -107,10 +106,9 @@ public final class CorpsePurseGameTest {
         return SettlementPlan.count(MobInventories.open(mob).snapshot(), CurrencyGameTest.CASH);
     }
 
-    private static int openingMoney(GameTestHelper test, Zombie mob) {
+    private static void assertEmptyPurse(GameTestHelper test, Zombie mob) {
         int coins = copper(mob);
-        test.assertTrue(mob.hasAttached(MobPurses.ISSUED), "尸修开包未领取随身钱");
-        test.assertTrue(coins > 0 && coins <= MORTAL_MAX, "放置来源的钱数越界：" + coins);
-        return coins;
+        test.assertTrue(mob.hasAttached(MobPurses.ISSUED), "尸修开包未走过发钱");
+        test.assertTrue(coins == 0, "没修为的僵尸带了 " + coins + " 文");
     }
 }

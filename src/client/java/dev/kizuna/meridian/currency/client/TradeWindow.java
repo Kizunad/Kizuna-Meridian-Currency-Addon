@@ -42,6 +42,9 @@ final class TradeWindow extends BaseUIComponent {
     private static final int WIDE = 374;
     private static final int HALF = 2;
     private static final int NAME_LINES = 2;
+    /** 窗够高时招呼可以占两行；矮了只留一行，给货单和报价让地方。 */
+    private static final int GREETING_LINES = 2;
+    private static final int TALL = 232;
     private static final int PRICE_COLUMN_FRACTION = 5;
     private static final int PAYMENT_LINE = LINE + PAD;
     private static final int QUANTITY_CELLS = 3;
@@ -55,6 +58,7 @@ final class TradeWindow extends BaseUIComponent {
 
     final TradeSession session;
     private final ClientRuntime runtime;
+    private final Runnable leave;
     private final Font font = Minecraft.getInstance().font;
     private final List<Target> targets = new ArrayList<>();
     private OwoUIGraphics graphics;
@@ -75,8 +79,9 @@ final class TradeWindow extends BaseUIComponent {
         return targets.stream().filter(target -> name.equals(target.name())).findFirst().orElseThrow();
     }
 
-    TradeWindow(TradeSession session, ClientRuntime runtime) {
+    TradeWindow(TradeSession session, ClientRuntime runtime, Runnable leave) {
         this.session = session;
+        this.leave = leave;
         this.runtime = runtime;
         sizing(Sizing.fill(FILL), Sizing.fill(FILL));
     }
@@ -143,16 +148,48 @@ final class TradeWindow extends BaseUIComponent {
         int ruleY;
         String greeting = session.greeting.getString();
         if (width < WIDE || tabs - PAD - greetingX < font.width(greeting)) {
-            text(greeting, left, firstLine, right - left, MUTED);
-            ruleY = firstLine + LINE;
+            var lines = wrap(session.greeting, right - left);
+            if (height < TALL || lines.size() > GREETING_LINES) {
+                text(greeting, left, firstLine, right - left, MUTED);
+                ruleY = firstLine + LINE;
+            } else {
+                for (int i = 0; i < lines.size(); i++) {
+                    line(lines.get(i), left, firstLine + i * LINE, MUTED);
+                }
+                ruleY = firstLine + Math.max(1, lines.size()) * LINE;
+            }
         } else {
             text(greeting, greetingX, top + GAP, tabs - PAD - greetingX, MUTED);
             ruleY = firstLine;
         }
         tab(Page.BUY, tabs, top);
         tab(Page.SELL, right - TAB, top);
+        ruleY = services(left, right, ruleY);
         rule(left, right, ruleY);
         return ruleY + GAP;
+    }
+
+    /** 钱货两页办不了的事，一排按钮；一行摆不下就换行。返回下沿。 */
+    private int services(int left, int right, int top) {
+        if (session.buttons.isEmpty()) {
+            return top;
+        }
+        int buttonX = left;
+        int rowY = top;
+        for (var button : session.buttons) {
+            String name = button.label().getString();
+            int wide = Math.min(right - left, font.width(name) + PAD * HALF);
+            if (buttonX > left && buttonX + wide > right) {
+                buttonX = left;
+                rowY += BUTTON + GAP;
+            }
+            button(new Rect(buttonX, rowY, wide, BUTTON), button.id().toString(), name, TEXT, () -> {
+                session.serve(button);
+                leave.run();
+            });
+            buttonX += wide + GAP;
+        }
+        return rowY + BUTTON + GAP;
     }
 
     private void tab(Page page, int left, int top) {
@@ -189,7 +226,8 @@ final class TradeWindow extends BaseUIComponent {
             drawRow(row, bounds, stockX, priceX, i);
         }
         if (rows.isEmpty()) {
-            text(label("empty").getString(), left, start + PAD, right - left, MUTED);
+            String none = session.page == Page.BUY ? "empty" : "empty_sell";
+            text(label(none).getString(), left, start + PAD, right - left, MUTED);
         }
         if (rows.size() > visible) {
             int track = listArea.height();
@@ -383,9 +421,12 @@ final class TradeWindow extends BaseUIComponent {
     }
 
     private void button(Rect box, String key, String color, Runnable action) {
+        button(box, key, label(key).getString(), color, action);
+    }
+
+    private void button(Rect box, String key, String name, String color, Runnable action) {
         var token = color.equals(ACCENT) ? ThemeTokens.CONTROL_HOVER : ThemeTokens.CONTROL;
         fill(box, token);
-        var name = label(key).getString();
         int left = box.x() + Math.max(0, box.width() - font.width(name)) / HALF;
         text(name, left, box.y() + (box.height() - font.lineHeight) / HALF, box.width(), color);
         targets.add(new Target(key, box, action));

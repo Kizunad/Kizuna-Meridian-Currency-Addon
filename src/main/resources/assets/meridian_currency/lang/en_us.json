@@ -27,6 +27,7 @@
   "trade.meridian_currency.remaining": "Left",
   "trade.meridian_currency.price": "Price",
   "trade.meridian_currency.empty": "No offers.",
+  "trade.meridian_currency.empty_sell": "You carry nothing they buy.",
   "trade.meridian_currency.order_buy": "Purchase",
   "trade.meridian_currency.order_sell": "Sale",
   "trade.meridian_currency.back": "Back",
@@ -48,12 +49,13 @@
   "item.meridian_currency.cash_string": "String of Cash",
   "item.meridian_currency.cash_string.description": "A cord of copper cash worth a thousand wen.",
   "item.meridian_currency.silver_fragment": "Silver Fragments",
-  "item.meridian_currency.silver_fragment.description": "Clippings of bright silver weighing one qian.",
+  "item.meridian_currency.silver_fragment.description": "Clippings of bright silver weighing one qian, worth a hundred wen.",
   "item.meridian_currency.silver_sycee": "Silver Sycee",
-  "item.meridian_currency.silver_sycee.description": "A cast ingot weighing one liang of silver.",
+  "item.meridian_currency.silver_sycee.description": "A cast ingot weighing one liang of silver. Equal to ten qian of fragments, worth a thousand wen.",
   "currency.meridian_currency.copper.units": "%s wen",
   "currency.meridian_currency.silver.units": "%s qian",
   "currency.meridian_currency.silver.major": "%s liang",
   "currency.meridian_currency.silver.mixed": "%s liang %s qian",
-  "guide.meridian_currency.title": "Copper and Silver"
+  "guide.meridian_currency.title": "Copper and Silver",
+  "guide.meridian_currency.rates": "1 liang of silver = 10 qian of fragments = 1 string of cash = 1,000 wen"
 }

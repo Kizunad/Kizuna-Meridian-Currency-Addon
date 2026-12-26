@@ -39,14 +39,33 @@ public final class MerchantOffers {
         }
     }
 
-    record Offer(Identifier id, ItemStack template, Price price, int target, String countFormat) {
+    /** 宿主当场开的一行：{@code goods} 的件数是一份几件，{@code lots} 是眼下最多做几份（现货、客人手里的数另外算）。 */
+    public record Line(Identifier id, Page page, ItemStack goods, Price price, int lots) {
+        public Line {
+            goods = goods.copy();
+            if (goods.isEmpty() || goods.getCount() > goods.getMaxStackSize() || lots < 0) {
+                throw new IllegalArgumentException("现开的货行不合法 " + id);
+            }
+        }
+
+        @Override
+        public ItemStack goods() {
+            return goods.copy();
+        }
+    }
+
+    record Offer(Identifier id, ItemStack template, Price price, int target, String countFormat, int cap) {
+        Offer(Identifier id, ItemStack template, Price price, int target, String countFormat) {
+            this(id, template, price, target, countFormat, Integer.MAX_VALUE);
+        }
+
         int available(Page page, List<ItemStack> till, List<ItemStack> purse) {
             int held = count(till);
             int lot = template.getCount();
             if (page == Page.BUY) {
-                return held / lot;
+                return Math.min(cap, held / lot);
             }
-            return Math.min(Math.max(0, target - held), count(purse)) / lot;
+            return Math.min(cap, Math.min(Math.max(0, target - held), count(purse)) / lot);
         }
 
         private int count(List<ItemStack> contents) {
@@ -56,6 +75,11 @@ public final class MerchantOffers {
 
         Price total(int lots) {
             return new Price(price.currencyId(), Math.multiplyExact(price.units(), lots));
+        }
+
+        boolean same(Offer other) {
+            return id.equals(other.id) && price.equals(other.price) && cap == other.cap
+                    && ItemStack.matches(template, other.template);
         }
     }
 
@@ -111,6 +135,38 @@ public final class MerchantOffers {
             }
         }
         return new MerchantOffers(buy, sell);
+    }
+
+    /** 宿主当场开的货单。 */
+    static MerchantOffers live(List<Line> lines) {
+        var ids = new HashSet<Identifier>();
+        var buy = new ArrayList<Offer>();
+        var sell = new ArrayList<Offer>();
+        for (var line : lines) {
+            if (!ids.add(line.id())) {
+                throw new IllegalArgumentException("货行 ID 重复 " + line.id());
+            }
+            (line.page() == Page.BUY ? buy : sell).add(new Offer(line.id(), line.goods(), line.price(),
+                    Integer.MAX_VALUE, DEFAULT_COUNT_FORMAT, line.lots()));
+        }
+        return new MerchantOffers(buy, sell);
+    }
+
+    /** 两张货单逐行一样：货、价、次序、最多几份都没变。 */
+    boolean same(MerchantOffers other) {
+        return same(buy, other.buy) && same(sell, other.sell);
+    }
+
+    private static boolean same(List<Offer> rows, List<Offer> others) {
+        if (rows.size() != others.size()) {
+            return false;
+        }
+        for (int index = 0; index < rows.size(); index++) {
+            if (!rows.get(index).same(others.get(index))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static int positiveInt(JsonObject row, String key, int defaultValue) {

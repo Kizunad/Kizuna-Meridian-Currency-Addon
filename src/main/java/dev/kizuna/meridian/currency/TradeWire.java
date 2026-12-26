@@ -39,12 +39,19 @@ public final class TradeWire {
                 ComponentSerialization.STREAM_CODEC, Stock::balance, Stock::new);
     }
 
-    public record Open(UUID session, Component merchant, Component greeting, Stock stock)
+    /** 窗口上方的一个按钮。 */
+    public record Button(Identifier id, Component label) {
+        static final StreamCodec<RegistryFriendlyByteBuf, Button> CODEC = StreamCodec.composite(
+                Identifier.STREAM_CODEC, Button::id, ComponentSerialization.STREAM_CODEC, Button::label, Button::new);
+    }
+
+    public record Open(UUID session, Component merchant, Component greeting, Stock stock, List<Button> buttons)
             implements CustomPacketPayload {
         public static final Type<Open> TYPE = typeId("trade_open");
         public static final StreamCodec<RegistryFriendlyByteBuf, Open> CODEC = StreamCodec.composite(
                 UUIDUtil.STREAM_CODEC, Open::session, ComponentSerialization.STREAM_CODEC, Open::merchant,
-                ComponentSerialization.STREAM_CODEC, Open::greeting, Stock.CODEC, Open::stock, Open::new);
+                ComponentSerialization.STREAM_CODEC, Open::greeting, Stock.CODEC, Open::stock,
+                Button.CODEC.apply(ByteBufCodecs.list()), Open::buttons, Open::new);
         @Override public Type<Open> type() { return TYPE; }
     }
 
@@ -69,6 +76,14 @@ public final class TradeWire {
                 UUIDUtil.STREAM_CODEC, Accept::session, Identifier.STREAM_CODEC, Accept::branch,
                 ByteBufCodecs.VAR_INT, Accept::sequence, Accept::new);
         @Override public Type<Accept> type() { return TYPE; }
+    }
+
+    /** 客人点了窗口上方的按钮。 */
+    public record Serve(UUID session, Identifier service) implements CustomPacketPayload {
+        public static final Type<Serve> TYPE = typeId("trade_serve");
+        public static final StreamCodec<RegistryFriendlyByteBuf, Serve> CODEC = StreamCodec.composite(
+                UUIDUtil.STREAM_CODEC, Serve::session, Identifier.STREAM_CODEC, Serve::service, Serve::new);
+        @Override public Type<Serve> type() { return TYPE; }
     }
 
     public record Close(UUID session) implements CustomPacketPayload {

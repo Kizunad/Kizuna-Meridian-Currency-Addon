@@ -14,6 +14,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Mob;
 import net.minecraft.world.item.ItemStack;
 
 public final class TradeCounter {
@@ -41,6 +42,7 @@ public final class TradeCounter {
         incoming.register(TradeWire.Pick.TYPE, TradeWire.Pick.CODEC);
         incoming.register(TradeWire.Accept.TYPE, TradeWire.Accept.CODEC);
         incoming.register(TradeWire.Close.TYPE, TradeWire.Close.CODEC);
+        incoming.register(TradeWire.Serve.TYPE, TradeWire.Serve.CODEC);
         var outgoing = PayloadTypeRegistry.clientboundPlay();
         outgoing.register(TradeWire.Open.TYPE, TradeWire.Open.CODEC);
         outgoing.register(TradeWire.Reply.TYPE, TradeWire.Reply.CODEC);
@@ -48,6 +50,7 @@ public final class TradeCounter {
         ServerPlayNetworking.registerGlobalReceiver(TradeWire.Pick.TYPE, (p, ctx) -> receivePick(ctx.player(), p));
         ServerPlayNetworking.registerGlobalReceiver(TradeWire.Accept.TYPE, (p, ctx) -> accept(ctx.player(), p));
         ServerPlayNetworking.registerGlobalReceiver(TradeWire.Close.TYPE, (p, ctx) -> close(ctx.player(), p.session()));
+        ServerPlayNetworking.registerGlobalReceiver(TradeWire.Serve.TYPE, (p, ctx) -> serve(ctx.player(), p));
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             WATCHERS.remove(handler.player);
             PICKS.remove(handler.player.getUUID());
@@ -113,8 +116,38 @@ public final class TradeCounter {
         var view = merchants(player).open(player, stall);
         var session = view.session();
         WATCHERS.put(player, new Watching(session, view));
-        var packet = new TradeWire.Open(session, stall.actor().getDisplayName(), greeting, stock(view));
+        var buttons = stall.counter().services().stream()
+                .map(service -> new TradeWire.Button(service.id(), service.label())).toList();
+        var packet = new TradeWire.Open(session, stall.actor().getDisplayName(), greeting, stock(view), buttons);
         ServerPlayNetworking.send(player, packet);
+    }
+
+    /** 这位客人是不是正开着这个演员的交易窗口。 */
+    public static boolean trading(ServerPlayer player, Mob actor) {
+        return merchants(player).trading(player).filter(stall -> stall.actor() == actor).isPresent();
+    }
+
+    /** 宿主主动收摊：正开着这个演员的窗口就关掉，别人的不动。 */
+    public static void dismiss(ServerPlayer player, Mob actor) {
+        var watching = WATCHERS.get(player);
+        if (watching != null && trading(player, actor)) {
+            close(player, watching.session());
+            ServerPlayNetworking.send(player, new TradeWire.Close(watching.session()));
+        }
+    }
+
+    /** 点了窗口上方的按钮：先收窗，再交给宿主。 */
+    static void serve(ServerPlayer player, TradeWire.Serve request) {
+        Optional<Stall.Service> chosen;
+        try {
+            chosen = merchants(player).stall(player, request.session()).counter().services().stream()
+                    .filter(service -> service.id().equals(request.service())).findFirst();
+        } catch (TradeRejected closed) {
+            chosen = Optional.empty();
+        }
+        close(player, request.session());
+        ServerPlayNetworking.send(player, new TradeWire.Close(request.session()));
+        chosen.ifPresent(service -> service.action().accept(player));
     }
 
     private static void close(ServerPlayer player, UUID session) {
@@ -135,8 +168,7 @@ public final class TradeCounter {
                     coins(movement.debit()), coins(movement.change()));
             reply(player, session, selection.sequence(), Component.empty(), Optional.of(bill));
         } catch (TradeRejected rejected) {
-            String reason = reason(rejected, selection.page());
-            reply(player, session, selection.sequence(), label(reason), Optional.empty());
+            reply(player, session, selection.sequence(), notice(player, rejected, selection.page()), Optional.empty());
         }
     }
 
@@ -195,6 +227,15 @@ public final class TradeCounter {
 
     private static MerchantService merchants(ServerPlayer player) {
         return CurrencyService.get(player.level().getServer()).merchants();
+    }
+
+    /** 做不成时窗里说什么；找不开的，店家有自己的说法就用他的。 */
+    static Component notice(ServerPlayer player, TradeRejected rejected, MerchantOffers.Page page) {
+        var common = label(reason(rejected, page));
+        if (rejected.reason() != TradeRejected.Reason.CHANGE) {
+            return common;
+        }
+        return merchants(player).trading(player).flatMap(stall -> stall.counter().noChange()).orElse(common);
     }
 
     private static String reason(TradeRejected rejected, MerchantOffers.Page page) {

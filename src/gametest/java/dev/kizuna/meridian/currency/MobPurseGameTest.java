@@ -31,7 +31,8 @@ import net.minecraft.world.level.portal.TeleportTransition;
 
 public final class MobPurseGameTest {
     private static final BlockPos SPAWN = new BlockPos(1, 1, 1);
-    private static final int SKELETON_MAX = 3;
+    private static final int PILLAGER_MORTAL_MIN = 3;
+    private static final int PILLAGER_MORTAL_MAX = 12;
     private static final int PIGLIN_MORTAL_MIN = 2;
     private static final int PIGLIN_MORTAL_MAX = 10;
     private static final int WANDERING_MIN = 112;
@@ -115,7 +116,7 @@ public final class MobPurseGameTest {
 
     @GameTest
     public void reloadKeepsPhysicalPurseOnce(GameTestHelper test) {
-        var mob = test.spawn(EntityTypes.SKELETON, SPAWN);
+        var mob = spawn(test, EntityTypes.PILLAGER, "mortal");
         var level = test.getLevel();
         long before = value(pack(mob));
         var returned = restore(level, mob, save(mob));
@@ -133,7 +134,7 @@ public final class MobPurseGameTest {
 
     @GameTest
     public void dimensionTransferKeepsPurse(GameTestHelper test) {
-        var source = test.spawn(EntityTypes.SKELETON, SPAWN);
+        var source = spawn(test, EntityTypes.PILLAGER, "mortal");
         var initial = value(pack(source));
         var target = test.getLevel().getServer().getLevel(Level.NETHER);
         var position = source.blockPosition();
@@ -151,7 +152,7 @@ public final class MobPurseGameTest {
     @GameTest
     public void oldEntityReceivesPurseOnce(GameTestHelper test) {
         var level = test.getLevel();
-        var original = EntityTypes.SKELETON.create(level, EntitySpawnReason.LOAD);
+        var original = EntityTypes.PILLAGER.create(level, EntitySpawnReason.LOAD);
         original.setPos(Vec3.atBottomCenterOf(test.absolutePos(SPAWN)));
         var legacy = save(original);
         legacy.remove("meridian_mob_inventory:inventory");
@@ -165,8 +166,8 @@ public final class MobPurseGameTest {
 
     @GameTest
     public void firstTickAndImmediateDeathIssueAfterBirth(GameTestHelper test) {
-        var ticking = test.spawn(EntityTypes.SKELETON, SPAWN);
-        var dying = test.spawn(EntityTypes.SKELETON, SPAWN);
+        var ticking = spawn(test, EntityTypes.PILLAGER, "mortal");
+        var dying = spawn(test, EntityTypes.PILLAGER, "mortal");
         test.assertTrue(!ticking.hasAttached(MobPurses.ISSUED) && !dying.hasAttached(MobPurses.ISSUED),
                 "生物入场时抢先发了钱");
         dying.die(dying.damageSources().genericKill());
@@ -174,12 +175,12 @@ public final class MobPurseGameTest {
         var ground = test.getLevel().getEntitiesOfClass(ItemEntity.class, area).stream()
                 .map(ItemEntity::getItem).toList();
         long dropped = value(ground);
-        test.assertTrue(dropped >= 1 && dropped <= SKELETON_MAX, "出生同刻死亡的钱未落地：" + dropped);
+        test.assertTrue(dropped >= PILLAGER_MORTAL_MIN && dropped <= PILLAGER_MORTAL_MAX, "出生同刻死亡的钱未落地：" + dropped);
         test.succeedWhen(() -> {
             var carried = MobInventories.inventory(ticking).snapshot();
             long money = value(carried);
-            test.assertTrue(ticking.hasAttached(MobPurses.ISSUED) && money >= 1 && money <= SKELETON_MAX,
-                    "未开包的骷髅首刻没有领到随身钱");
+            test.assertTrue(ticking.hasAttached(MobPurses.ISSUED) && money >= PILLAGER_MORTAL_MIN
+                    && money <= PILLAGER_MORTAL_MAX, "未开包的掠夺者首刻没有领到随身钱");
             System.out.println("PURSE_TEST_OK first_tick_and_immediate_death_issue_after_birth");
         });
     }

@@ -1,24 +1,99 @@
 package dev.kizuna.meridian.currency;
 
+import java.util.HashSet;
+import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.BiPredicate;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Mob;
 
-/** 摊位记录本次到访，演员背囊负责收付。宿主授权可绑定到访、事件及章节，即时复查。 */
-public record Stall(UUID id, Identifier catalog, Mob actor, BiPredicate<ServerPlayer, Mob> admits) {
+/**
+ * 摊位记录本次到访，演员背囊负责收付。宿主授权可绑定到访、事件及章节，即时复查。
+ * 货单要么写在数据包里（{@code catalog}），要么由宿主当场开（{@link #live}：货天天换、价钱因人而异的掌柜）。
+ */
+public record Stall(UUID id, Identifier catalog, Mob actor, BiPredicate<ServerPlayer, Mob> admits,
+                    Optional<Live> live, Counter counter) {
+    private static final Identifier LIVE = Identifier.parse("meridian_currency:live");
+
+    /**
+     * 当场开的货单。
+     *
+     * @param reach    客人离演员多远以内还能接着买卖（格）
+     * @param wares    此刻给这位客人看的货单，买卖两页混写；每次看货、报价、成交前都会重问一遍，变了就让客人重新报价
+     */
+    public record Live(double reach, Function<ServerPlayer, List<MerchantOffers.Line>> wares) {
+        public Live {
+            Objects.requireNonNull(wares);
+            if (reach <= 0) {
+                throw new IllegalArgumentException("现开货单的距离不是正数");
+            }
+        }
+    }
+
+    /**
+     * 柜面上除了货以外的布置，两种货单都能配。
+     *
+     * @param services 界面上方另摆的按钮：钱货两页办不了的事，点了关窗、转给宿主
+     * @param noChange 找不开零钱时他自己的说法；空着用通用的提示
+     */
+    public record Counter(List<Service> services, Optional<Component> noChange) {
+        public static final Counter PLAIN = new Counter(List.of(), Optional.empty());
+
+        public Counter {
+            services = List.copyOf(services);
+            Objects.requireNonNull(noChange);
+            var ids = new HashSet<Identifier>();
+            if (!services.stream().allMatch(service -> ids.add(service.id()))) {
+                throw new IllegalArgumentException("界面上方的按钮重号");
+            }
+        }
+    }
+
+    /** 窗里的一个按钮；{@code action} 在服务端主线程跑，那时窗口已经关了。 */
+    public record Service(Identifier id, Component label, Consumer<ServerPlayer> action) {
+        public Service {
+            Objects.requireNonNull(id);
+            Objects.requireNonNull(label);
+            Objects.requireNonNull(action);
+        }
+    }
+
     public Stall {
         Objects.requireNonNull(id);
         Objects.requireNonNull(catalog);
         Objects.requireNonNull(actor);
         Objects.requireNonNull(admits);
+        Objects.requireNonNull(live);
+        Objects.requireNonNull(counter);
+    }
+
+    public Stall(UUID id, Identifier catalog, Mob actor, BiPredicate<ServerPlayer, Mob> admits) {
+        this(id, catalog, actor, admits, Optional.empty(), Counter.PLAIN);
+    }
+
+    /** 同一个摊位，换上这样的柜面布置。 */
+    public Stall with(Counter dressed) {
+        return new Stall(id, catalog, actor, admits, live, dressed);
+    }
+
+    public static Stall live(UUID id, Mob actor, Live live, BiPredicate<ServerPlayer, Mob> admits) {
+        return new Stall(id, LIVE, actor, admits, Optional.of(live), Counter.PLAIN);
     }
 
     boolean accessible(ServerPlayer player) {
         return player.isAlive() && !player.isRemoved() && !player.isSpectator()
                 && actor.isAlive() && !actor.isRemoved() && actor.level() == player.level()
-                && player.isWithinEntityInteractionRange(actor, 0) && admits.test(player, actor);
+                && near(player) && admits.test(player, actor);
+    }
+
+    private boolean near(ServerPlayer player) {
+        return live.map(open -> actor.position().closerThan(player.position(), open.reach()))
+                .orElseGet(() -> player.isWithinEntityInteractionRange(actor, 0));
     }
 }

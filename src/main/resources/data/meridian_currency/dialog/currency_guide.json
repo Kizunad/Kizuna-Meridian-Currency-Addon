@@ -5,6 +5,13 @@
   },
   "body": [
     {
+      "type": "minecraft:plain_message",
+      "contents": {
+        "translate": "guide.meridian_currency.rates"
+      },
+      "width": 400
+    },
+    {
       "type": "minecraft:item",
       "item": {
         "id": "meridian_currency:copper_cash",

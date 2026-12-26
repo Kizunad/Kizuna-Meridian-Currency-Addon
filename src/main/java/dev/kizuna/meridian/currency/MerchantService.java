@@ -41,6 +41,9 @@ public final class MerchantService {
         int sequence = -1;
         Pending pending;
         Ticket persisted;
+        /** 宿主现开的货单和它的版次；货单写在数据包里的摊位不用。 */
+        MerchantOffers offers;
+        long revision;
 
         Session(ServerPlayer owner, Stall stall, CurrencyAccount till) {
             this.owner = owner;
@@ -73,7 +76,7 @@ public final class MerchantService {
 
     public View open(ServerPlayer player, Stall stall) {
         requireOnline(player);
-        if (!stall.accessible(player) || !catalogs.containsKey(stall.catalog())) {
+        if (!stall.accessible(player) || !listed(stall)) {
             throw new TradeRejected(TradeRejected.Reason.STALE);
         }
         var till = currency.merchant(stall.actor());
@@ -84,12 +87,12 @@ public final class MerchantService {
 
     public View view(ServerPlayer player, UUID sessionId) {
         var session = active(player, sessionId);
-        var catalog = catalogs.get(session.stall.catalog());
+        var catalog = offers(session);
         var stock = session.till.contents();
         var purse = currency.player(player).contents();
         var buy = catalog.rows(MerchantOffers.Page.BUY, stock, purse);
         var sell = catalog.rows(MerchantOffers.Page.SELL, stock, purse);
-        return new View(sessionId, version, new Stock(buy, sell, session.till.watermark()), wallet(purse));
+        return new View(sessionId, version(session), new Stock(buy, sell, session.till.watermark()), wallet(purse));
     }
 
     private static Wallet wallet(List<ItemStack> purse) {
@@ -133,10 +136,10 @@ public final class MerchantService {
     }
 
     private MerchantOffers.Offer resolve(Session session, Selection selection) {
-        if (selection.version() != version) {
+        if (selection.version() != version(session)) {
             throw new TradeRejected(TradeRejected.Reason.STALE);
         }
-        var rows = catalogs.get(session.stall.catalog()).page(selection.page());
+        var rows = offers(session).page(selection.page());
         int index = selection.index();
         if (index < 0 || index >= rows.size()) {
             throw new TradeRejected(TradeRejected.Reason.GOODS);
@@ -225,7 +228,43 @@ public final class MerchantService {
     void expire() {
         requireThread();
         sessions.values().removeIf(session -> !session.stall.accessible(session.owner)
-                || !catalogs.containsKey(session.stall.catalog()));
+                || !listed(session.stall));
+    }
+
+    private boolean listed(Stall stall) {
+        return stall.live().isPresent() || catalogs.containsKey(stall.catalog());
+    }
+
+    private MerchantOffers offers(Session session) {
+        return session.stall.live().isPresent() ? session.offers : catalogs.get(session.stall.catalog());
+    }
+
+    private long version(Session session) {
+        return session.stall.live().isPresent() ? session.revision : version;
+    }
+
+    /** 现开的货单重问一遍宿主：货、价、次序变了就换版次，手上的报价作废。 */
+    private static void refresh(Session session) {
+        session.stall.live().ifPresent(live -> {
+            var now = MerchantOffers.live(live.wares().apply(session.owner));
+            if (session.offers == null || !session.offers.same(now)) {
+                session.offers = now;
+                session.revision++;
+                session.pending = null;
+            }
+        });
+    }
+
+    /** 这位客人正开着的摊位；没开着、走远了、宿主不做了都为空。 */
+    public Optional<Stall> trading(ServerPlayer player) {
+        requireThread();
+        return Optional.ofNullable(sessions.get(player.getUUID()))
+                .filter(session -> session.owner == player && listed(session.stall) && session.stall.accessible(player))
+                .map(session -> session.stall);
+    }
+
+    Stall stall(ServerPlayer player, UUID sessionId) {
+        return active(player, sessionId).stall;
     }
 
     private Session active(ServerPlayer player, UUID sessionId) {
@@ -234,7 +273,13 @@ public final class MerchantService {
         if (session == null || session.owner != player || !session.id.equals(sessionId)) {
             throw new TradeRejected(TradeRejected.Reason.STALE);
         }
-        if (!session.stall.accessible(player) || !catalogs.containsKey(session.stall.catalog())) {
+        if (!session.stall.accessible(player) || !listed(session.stall)) {
+            sessions.remove(player.getUUID());
+            throw new TradeRejected(TradeRejected.Reason.STALE);
+        }
+        refresh(session);
+        // 宿主看过这位客人以后可能就不做了。
+        if (session.stall.live().isPresent() && !session.stall.accessible(player)) {
             sessions.remove(player.getUUID());
             throw new TradeRejected(TradeRejected.Reason.STALE);
         }

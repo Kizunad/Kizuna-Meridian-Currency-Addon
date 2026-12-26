@@ -43,7 +43,7 @@ public final class TradeModule implements ClientModule {
         bindings.window(WINDOW, (runtime, state) -> {
             var session = active;
             state.scope().addCleanup(() -> released(session));
-            view = new TradeWindow(session, runtime);
+            view = new TradeWindow(session, runtime, () -> leave(session));
             return view;
         });
         ClientPlayNetworking.registerGlobalReceiver(TradeWire.Open.TYPE, (packet, ctx) -> open(packet));
@@ -79,6 +79,16 @@ public final class TradeModule implements ClientModule {
     private void dismiss(UUID session) {
         if (active != null && active.id.equals(session)) {
             InventoryUiClient.runtime().workspace().windows().close(window);
+        }
+    }
+
+    /** 去办窗口外的事：连工作台一起关掉，后面的话在聊天框里说。 */
+    private void leave(TradeSession session) {
+        var screen = host;
+        dismiss(session.id);
+        var gui = Minecraft.getInstance().gui;
+        if (screen != null && gui.screen() == screen) {
+            gui.setScreen(null);
         }
     }
 

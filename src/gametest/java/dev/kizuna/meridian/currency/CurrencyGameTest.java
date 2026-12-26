@@ -49,6 +49,13 @@ public final class CurrencyGameTest {
             test.assertTrue(fragment.equals(units), locale + " 碎银件数和银价的「钱」叫法不一：" + fragment + " / " + units);
             test.assertTrue(mixed.equals(major + " " + units),
                     locale + " 两、钱混写和单写对不上：" + mixed);
+            // 玩家在图鉴里问过「怎么折算」：碎银、银锭都要写明折多少文，标题下那行换算两种语言都要有。
+            boolean chinese = locale.equals("zh_cn");
+            String silver = lang.get("item.meridian_currency.silver_fragment.description").getAsString();
+            String ingot = lang.get("item.meridian_currency.silver_sycee.description").getAsString();
+            test.assertTrue(silver.contains(chinese ? "一百文" : "a hundred wen"), locale + " 碎银没写折多少文：" + silver);
+            test.assertTrue(ingot.contains(chinese ? "一千文" : "a thousand wen"), locale + " 银锭没写折多少文：" + ingot);
+            test.assertTrue(lang.has("guide.meridian_currency.rates"), locale + " 图鉴缺换算那一行");
             String funds = lang.get("trade.meridian_currency.funds").getAsString();
             if (locale.equals("zh_cn")) {
                 for (String unit : List.of(fragment, units, major, mixed)) {

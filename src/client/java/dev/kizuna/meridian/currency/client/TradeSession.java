@@ -13,6 +13,8 @@ final class TradeSession {
     final UUID id;
     final Component merchant;
     final Component greeting;
+    /** 钱货两页以外的事：点了关窗，转给宿主。 */
+    final List<TradeWire.Button> buttons;
     private final Consumer<CustomPacketPayload> send;
     TradeWire.Stock stock;
     Page page = Page.BUY;
@@ -26,6 +28,7 @@ final class TradeSession {
         id = open.session();
         merchant = open.merchant();
         greeting = open.greeting();
+        buttons = open.buttons();
         stock = open.stock();
         this.send = send;
     }
@@ -115,6 +118,10 @@ final class TradeSession {
             case BUY -> List.of(new Payment("pay", bill.debit()), new Payment("change", bill.change()));
             case SELL -> List.of(new Payment("receive", bill.debit()), new Payment("give_change", bill.change()));
         };
+    }
+
+    void serve(TradeWire.Button button) {
+        send.accept(new TradeWire.Serve(id, button.id()));
     }
 
     void confirm() {
