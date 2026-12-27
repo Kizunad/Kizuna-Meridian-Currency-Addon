@@ -24,6 +24,7 @@ import net.minecraft.client.resources.language.ClientLanguage;
 import net.minecraft.locale.Language;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameType;
 import org.lwjgl.glfw.GLFW;
 
@@ -55,6 +56,14 @@ public final class TradeWindowTest implements FabricClientGameTest {
     private static final int MAX_NOTICE_LINES = 3;
     private static final List<String> NOTICES =
             List.of("funds", "till_funds", "change_short", "space", "till_space", "goods", "stale", "done");
+    private static final String NOTE = "「刃口卷了，只能算这个价。」";
+    /** 比正式掌柜的都长，窄窗里要折行。 */
+    private static final String LONG_NOTE = "「刃口卷了，靶子上还磕出两处豁口，要重新开锋，只能算这个价。」";
+    private static final String BRIEF = "「松油足，风里也不灭。」";
+    /** 正式掌柜那些话里最长的一句的字数。 */
+    private static final String FULL = "他把卷子转过来冲着你：「照着图走，认得几个字就够使了。」";
+    private static final String FOLDED =
+            "他把卷子摊开，指头顺着墨线一路划到底：「路都画在上头，腿脚跟不跟得上，那就看你自己的了。」";
     private Language languageBefore;
     private record Size(String name, int width, int height) {}
     private ClientGameTestContext ctx;
@@ -83,6 +92,8 @@ public final class TradeWindowTest implements FabricClientGameTest {
             squeezed();
             classic();
             notices();
+            sellingNote();
+            remarks();
         }
     }
 
@@ -185,7 +196,8 @@ public final class TradeWindowTest implements FabricClientGameTest {
                 .merchants().lastTicket(player(s)).orElseThrow().sequence());
         var late = ctx.computeOnClient(client -> {
             var state = state();
-            return new TradeWire.Reply(state.id, sequence, Component.empty(), Optional.of(state.bill), state.stock);
+            return new TradeWire.Reply(state.id, sequence, Component.empty(), Optional.of(state.bill), state.stock,
+                    Optional.empty());
         });
         click("plus");
         awaitBill();
@@ -199,7 +211,6 @@ public final class TradeWindowTest implements FabricClientGameTest {
         ctx.runOnClient(client -> require(state().lots == 1, "late_quote_keeps_latest: 减量"));
         pass("late_quote_keeps_latest");
     }
-
 
     private void sell(CounterFixture fixture) {
         click("sell");
@@ -381,6 +392,88 @@ public final class TradeWindowTest implements FabricClientGameTest {
         require(failures.isEmpty(), "trade_notice_fits: " + String.join("；", failures));
         pass("trade_notice_fits");
     }
+
+    /** 卖货报得出价时，掌柜那句短话写在钱数底下：两行的也整句画出，不压按钮和钱袋栏；最小的屏幕让不出地方就不写。 */
+    private void sellingNote() {
+        for (var resolution : List.of(new Size("854", SMALL, SHORT), new Size("narrow", SMALL, SHORT),
+                new Size("min320", MIN_SCREEN, MIN_SCREEN_TALL))) {
+            size = resolution;
+            resize();
+            var fixture = open(Setup.STOCK);
+            awaitBill();
+            click("sell");
+            awaitBill();
+            if (ctx.computeOnClient(client -> module.view.width() < SPLIT_WIDTH)) {
+                click("counter:leather");
+                awaitBill();
+            }
+            for (var words : List.of(NOTE, LONG_NOTE)) {
+                ctx.runOnClient(client -> state().notice = Component.literal(words));
+                ctx.waitTicks(SETTLE);
+                shot(words.equals(NOTE) ? "sell-note" : "sell-note-long");
+                ctx.runOnClient(client -> {
+                    var view = module.view;
+                    var button = view.target("sale").rect();
+                    var shown = String.join("", view.noticeLines);
+                    boolean hidden = size.name().equals("min320") && shown.isEmpty();
+                    require(hidden || shown.equals(words), "selling_note_fits: " + size.name() + " 没画全 " + view.noticeLines);
+                    require(hidden || view.noticeArea.y() + view.noticeArea.height() <= button.y(),
+                            "selling_note_fits: " + size.name() + " 压住按钮");
+                    require(shown.isEmpty() || button.y() + button.height() <= view.walletTop,
+                            "selling_note_fits: " + size.name() + " 按钮压住钱袋栏");
+                    require(button.height() > 0 && view.target("sale").action() != null,
+                            "selling_note_fits: 有了短话就卖不成");
+                });
+            }
+            closeByTitle();
+            server.runOnServer(s -> fixture.actor.discard());
+        }
+        pass("selling_note_fits");
+    }
+
+    /**
+     * 点一样货，招呼那一行换成掌柜说它的话：短的一句、正式掌柜里最长的那么长一句、要折两行的一句，三种窗口大小各拍。
+     * 正式那么长的在 854 要整句画出，折两行的在窄而高的窗里要整句画出；矮窄窗只留一行，长句会截，拍下来看。
+     */
+    private void remarks() {
+        for (var scene : List.of(new Remark(new Size("854", SMALL, SHORT), FULL_WIDTH, List.of(BRIEF, FULL)),
+                new Remark(new Size("narrow", SMALL, SHORT), NARROW, List.of(BRIEF)),
+                new Remark(new Size("narrow-tall", WIDE, TALL), NARROW, List.of(BRIEF, FULL, FOLDED)))) {
+            size = scene.size();
+            resize();
+            for (var words : List.of(BRIEF, FULL, FOLDED)) {
+                var fixture = server.computeOnServer(s -> new CounterFixture(s, Setup.STOCK,
+                        goods -> Optional.of(Component.literal(goods.is(Items.TORCH) ? words : BRIEF))));
+                ctx.waitFor(client -> module.view != null);
+                ctx.runOnClient(client -> {
+                    var manager = InventoryUiClient.runtime().workspace().windows();
+                    var window = manager.snapshot().stream()
+                            .filter(win -> win.key().identity().equals(state().id.toString())).findFirst().orElseThrow();
+                    manager.resize(window.key(), Integer.toString(scene.width()), Integer.toString(FULL_HEIGHT));
+                });
+                awaitBill();
+                ctx.waitTicks(SETTLE);
+                ctx.runOnClient(client -> require(state().words.equals(state().greeting),
+                        "remark_replaces_greeting: 还没点货，招呼就换了"));
+                click("counter:torch");
+                ctx.waitFor(client -> state().words.getString().equals(words));
+                awaitBill();
+                ctx.waitTicks(SETTLE);
+                String name = words.equals(BRIEF) ? "brief" : words.equals(FULL) ? "full" : "folded";
+                shot("remark-" + name);
+                report("remark-" + name);
+                ctx.runOnClient(client -> require(!scene.whole().contains(words)
+                        || module.view.clipped.stream().noneMatch(text -> text.startsWith(words)),
+                        "remark_replaces_greeting: " + size.name() + " 没画全 " + words));
+                closeByTitle();
+                server.runOnServer(s -> fixture.actor.discard());
+            }
+        }
+        pass("remark_replaces_greeting");
+    }
+
+    /** 说货的话拍一种窗口：正文多宽，哪几句必须整句画出。 */
+    private record Remark(Size size, int width, List<String> whole) { }
 
     private void report(String view) {
         ctx.runOnClient(client -> System.out.println("TRADE_WINDOW_CLIPPED " + size.name() + " " + view + " "

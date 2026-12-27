@@ -44,9 +44,12 @@ final class TradeWindow extends BaseUIComponent {
     private static final int NAME_LINES = 2;
     /** 窗够高时招呼可以占两行；矮了只留一行，给货单和报价让地方。 */
     private static final int GREETING_LINES = 2;
+    private static final int HAGGLE_FRACTION = 3;
     private static final int TALL = 232;
     private static final int PRICE_COLUMN_FRACTION = 5;
     private static final int PAYMENT_LINE = LINE + PAD;
+    /** 矮窗里要给掌柜的短话腾地方时，钱数几行收紧到这么高。 */
+    private static final int TIGHT_PAYMENT_LINE = LINE + 1;
     private static final int QUANTITY_CELLS = 3;
     private static final int PRICE_COLOR = 0xFFF1CD98;
     private static final String TEXT = ThemeTokens.TEXT;
@@ -146,17 +149,20 @@ final class TradeWindow extends BaseUIComponent {
         int greetingX = left + font.width(name) + PAD;
         int firstLine = top + BUTTON + GAP;
         int ruleY;
-        String greeting = session.greeting.getString();
-        if (width < WIDE || tabs - PAD - greetingX < font.width(greeting)) {
-            var lines = wrap(session.greeting, right - left);
-            if (height < TALL || lines.size() > GREETING_LINES) {
+        String greeting = session.words.getString();
+        // 换成说货的话时按两句里长的那句留地方，底下的货单不跟着跳。
+        int widest = Math.max(font.width(greeting), font.width(session.greeting));
+        if (width < WIDE || tabs - PAD - greetingX < widest) {
+            var lines = wrap(session.words, right - left);
+            int held = Math.max(lines.size(), wrap(session.greeting, right - left).size());
+            if (height < TALL || held > GREETING_LINES) {
                 text(greeting, left, firstLine, right - left, MUTED);
                 ruleY = firstLine + LINE;
             } else {
                 for (int i = 0; i < lines.size(); i++) {
                     line(lines.get(i), left, firstLine + i * LINE, MUTED);
                 }
-                ruleY = firstLine + Math.max(1, lines.size()) * LINE;
+                ruleY = firstLine + Math.max(1, held) * LINE;
             }
         } else {
             text(greeting, greetingX, top + GAP, tabs - PAD - greetingX, MUTED);
@@ -314,23 +320,28 @@ final class TradeWindow extends BaseUIComponent {
         if (bill != null) {
             var total = bill.total().copy().withStyle(ChatFormatting.BOLD).withColor(PRICE_COLOR);
             amount(total, left + TAB, right, totalY);
+            // 报得出价时掌柜另有一句短话，写在钱数底下，按钮让出那几行；矮窗里先收紧钱数几行，还让不出就不写，不压钱袋栏。
+            int needed = wrap(session.notice, right - left).size() * LINE;
+            int room = y + height - PAD - WALLET - (debitY + below + GAP + BUTTON);
+            int saved = PAYMENT_LINE - TIGHT_PAYMENT_LINE;
+            int step = PAYMENT_LINE;
+            if (needed > room && needed <= room + saved * 2) {
+                step = TIGHT_PAYMENT_LINE;
+                debitY -= saved;
+                below -= saved;
+                room += saved * 2;
+            }
             int paymentY = debitY;
             for (var payment : session.payments()) {
                 payment(left, right, paymentY, payment.label(), payment.coins());
-                paymentY += PAYMENT_LINE;
+                paymentY += step;
+            }
+            if (needed <= room) {
+                below += notice(left, right, debitY + below, MUTED);
             }
         } else {
-            var notice = wrap(session.notice, right - left);
-            for (int i = 0; i < notice.size(); i++) {
-                line(notice.get(i), left, debitY + i * LINE, ACCENT);
-            }
-            noticeLines = notice.stream().map(FormattedText::getString).toList();
-            // 报价回来前提示为空，没有提示区域。
-            if (!notice.isEmpty()) {
-                noticeArea = new Rect(left, debitY, right - left, notice.size() * LINE);
-            }
             // 提示超过原有两行空位时，按钮按实际行数下移。
-            below = Math.max(below, notice.size() * LINE);
+            below = Math.max(below, notice(left, right, debitY, ACCENT));
         }
         int confirmY = debitY + below + GAP;
         var confirm = new Rect(left, confirmY, right - left, BUTTON);
@@ -338,9 +349,28 @@ final class TradeWindow extends BaseUIComponent {
             button(confirm, "requote", ACCENT, session::request);
             return;
         }
+        if (session.haggles()) {
+            // 讲价占成交按钮右边三分之一，窄窗也不多占一行。
+            int wide = (confirm.width() - GAP) / HAGGLE_FRACTION;
+            button(new Rect(right - wide, confirmY, wide, BUTTON), "haggle", TEXT, session::haggle);
+            confirm = new Rect(left, confirmY, confirm.width() - wide - GAP, BUTTON);
+        }
         String action = session.page == Page.BUY ? "purchase" : "sale";
         Runnable accept = session::confirm;
         button(confirm, action, bill == null ? MUTED : ACCENT, bill == null ? null : accept);
+    }
+
+    /** 从这一行起写提示，返回占了多高；报价回来前提示为空，没有提示区域。 */
+    private int notice(int left, int right, int top, String color) {
+        var notice = wrap(session.notice, right - left);
+        for (int i = 0; i < notice.size(); i++) {
+            line(notice.get(i), left, top + i * LINE, color);
+        }
+        noticeLines = notice.stream().map(FormattedText::getString).toList();
+        if (!notice.isEmpty()) {
+            noticeArea = new Rect(left, top, right - left, notice.size() * LINE);
+        }
+        return notice.size() * LINE;
     }
 
     private void quantity(int left, int right, int top, TradeWire.Row row) {

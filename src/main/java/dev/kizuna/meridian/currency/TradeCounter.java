@@ -43,6 +43,7 @@ public final class TradeCounter {
         incoming.register(TradeWire.Accept.TYPE, TradeWire.Accept.CODEC);
         incoming.register(TradeWire.Close.TYPE, TradeWire.Close.CODEC);
         incoming.register(TradeWire.Serve.TYPE, TradeWire.Serve.CODEC);
+        incoming.register(TradeWire.Haggle.TYPE, TradeWire.Haggle.CODEC);
         var outgoing = PayloadTypeRegistry.clientboundPlay();
         outgoing.register(TradeWire.Open.TYPE, TradeWire.Open.CODEC);
         outgoing.register(TradeWire.Reply.TYPE, TradeWire.Reply.CODEC);
@@ -51,6 +52,7 @@ public final class TradeCounter {
         ServerPlayNetworking.registerGlobalReceiver(TradeWire.Accept.TYPE, (p, ctx) -> accept(ctx.player(), p));
         ServerPlayNetworking.registerGlobalReceiver(TradeWire.Close.TYPE, (p, ctx) -> close(ctx.player(), p.session()));
         ServerPlayNetworking.registerGlobalReceiver(TradeWire.Serve.TYPE, (p, ctx) -> serve(ctx.player(), p));
+        ServerPlayNetworking.registerGlobalReceiver(TradeWire.Haggle.TYPE, (p, ctx) -> haggle(ctx.player(), p));
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             WATCHERS.remove(handler.player);
             PICKS.remove(handler.player.getUUID());
@@ -118,7 +120,7 @@ public final class TradeCounter {
         WATCHERS.put(player, new Watching(session, view));
         var buttons = stall.counter().services().stream()
                 .map(service -> new TradeWire.Button(service.id(), service.label())).toList();
-        var packet = new TradeWire.Open(session, stall.actor().getDisplayName(), greeting, stock(view), buttons);
+        var packet = new TradeWire.Open(session, stall.actor().getDisplayName(), greeting, stock(view, stall.counter()), buttons);
         ServerPlayNetworking.send(player, packet);
     }
 
@@ -161,15 +163,64 @@ public final class TradeCounter {
     private static void pick(ServerPlayer player, TradeWire.Pick pick) {
         var session = pick.session();
         var selection = pick.selection();
+        var goods = picked(player, session, selection);
+        boolean selling = selection.page() == MerchantOffers.Page.SELL;
+        // 客人在买货那页点到的这样货，掌柜说句什么；付不起、卖完了照样说。
+        var remark = selling ? Optional.<Component>empty()
+                : goods.flatMap(ware -> counter(player).flatMap(counter -> counter.remark().apply(ware)));
+        var buying = selling ? counter(player).flatMap(Stall.Counter::buying) : Optional.<Stall.Buying>empty();
         try {
             var quote = merchants(player).select(player, session, selection);
             var movement = quote.money();
             var bill = new TradeWire.Bill(quote.ticket().branch(), price(quote.price()),
                     coins(movement.debit()), coins(movement.change()));
-            reply(player, session, selection.sequence(), Component.empty(), Optional.of(bill));
+            var note = buying.flatMap(rule -> goods.flatMap(rule::note)).orElse(Component.empty());
+            reply(player, session, selection.sequence(), note, Optional.of(bill), remark);
         } catch (TradeRejected rejected) {
-            reply(player, session, selection.sequence(), notice(player, rejected, selection.page()), Optional.empty());
+            var own = rejected.reason() == TradeRejected.Reason.FUNDS
+                    ? buying.flatMap(rule -> goods.flatMap(rule::noFunds)) : Optional.<Component>empty();
+            reply(player, session, selection.sequence(),
+                    own.orElseGet(() -> notice(player, rejected, selection.page())), Optional.empty(), remark);
         }
+    }
+
+    /** 客人点到的是哪样东西；货单已经换过、行号对不上就为空。 */
+    private static Optional<ItemStack> picked(ServerPlayer player, UUID session, MerchantService.Selection selection) {
+        try {
+            var view = merchants(player).view(player, session);
+            var rows = selection.page() == MerchantOffers.Page.BUY ? view.stock().buy() : view.stock().sell();
+            int index = selection.index();
+            if (view.version() != selection.version() || index < 0 || index >= rows.size()) {
+                return Optional.empty();
+            }
+            return Optional.of(rows.get(index).goods());
+        } catch (TradeRejected closed) {
+            return Optional.empty();
+        }
+    }
+
+    private static Optional<Stall.Counter> counter(ServerPlayer player) {
+        return merchants(player).trading(player).map(Stall::counter);
+    }
+
+    /** 客人对一样货讲价：话交给宿主答，价钱变没变都把货单重发一遍，手上的报价作废。 */
+    static void haggle(ServerPlayer player, TradeWire.Haggle request) {
+        var session = request.session();
+        Optional<Component> said = Optional.empty();
+        try {
+            var view = merchants(player).view(player, session);
+            var rows = view.stock().buy();
+            int index = request.index();
+            if (view.version() == request.version() && index >= 0 && index < rows.size()) {
+                var goods = rows.get(index).goods();
+                said = merchants(player).stall(player, session).counter().haggle().filter(rule -> rule.open(goods))
+                        .map(rule -> rule.ask(goods));
+            }
+        } catch (TradeRejected closed) {
+            // 窗已经关了，下面的回包会告诉客人。
+        }
+        var notice = said.isPresent() ? Component.empty() : label("stale");
+        reply(player, session, TradeWire.INVALIDATED, notice, Optional.empty(), said);
     }
 
     private static void accept(ServerPlayer player, TradeWire.Accept accept) {
@@ -177,18 +228,20 @@ public final class TradeCounter {
         var ticket = new MerchantService.Ticket(session, accept.branch(), accept.sequence());
         try {
             merchants(player).confirm(player, ticket);
-            reply(player, session, accept.sequence(), label("done"), Optional.empty());
+            reply(player, session, accept.sequence(), label("done"), Optional.empty(), Optional.empty());
         } catch (TradeRejected rejected) {
-            reply(player, session, accept.sequence(), label("stale"), Optional.empty());
+            reply(player, session, accept.sequence(), label("stale"), Optional.empty(), Optional.empty());
         }
     }
 
     private static void reply(ServerPlayer player, UUID session, int sequence, Component notice,
-                              Optional<TradeWire.Bill> quote) {
+                              Optional<TradeWire.Bill> quote, Optional<Component> remark) {
         try {
             var view = merchants(player).view(player, session);
+            var counter = merchants(player).stall(player, session).counter();
             WATCHERS.put(player, new Watching(session, view));
-            ServerPlayNetworking.send(player, new TradeWire.Reply(session, sequence, notice, quote, stock(view)));
+            ServerPlayNetworking.send(player, new TradeWire.Reply(session, sequence, notice, quote,
+                    stock(view, counter), remark));
         } catch (TradeRejected closed) {
             close(player, session);
             ServerPlayNetworking.send(player, new TradeWire.Close(session));
@@ -208,7 +261,7 @@ public final class TradeCounter {
             var previous = old.stock();
             if (view.version() != old.version() || stock.revision() != previous.revision()
                     || !view.wallet().equals(old.wallet()) || !sameAvailability(stock.sell(), previous.sell())) {
-                reply(player, session, TradeWire.INVALIDATED, label("stale"), Optional.empty());
+                reply(player, session, TradeWire.INVALIDATED, label("stale"), Optional.empty(), Optional.empty());
             }
         } catch (TradeRejected closed) {
             close(player, session);
@@ -251,18 +304,20 @@ public final class TradeCounter {
         };
     }
 
-    private static TradeWire.Stock stock(MerchantService.View view) {
+    private static TradeWire.Stock stock(MerchantService.View view, Stall.Counter counter) {
         var purse = view.wallet();
         var wallet = CurrencyMod.catalog().denominations().stream()
                 .map(coin -> new TradeWire.Coin(coin.item(), purse.counts().get(coin.item()))).toList();
         var stock = view.stock();
         long amount = purse.totalsByGroup().getOrDefault(BULLION, 0L);
-        return new TradeWire.Stock(view.version(), rows(stock.buy()), rows(stock.sell()), wallet, wen(amount));
+        return new TradeWire.Stock(view.version(), rows(stock.buy(), counter.haggle()),
+                rows(stock.sell(), Optional.empty()), wallet, wen(amount));
     }
 
-    private static List<TradeWire.Row> rows(List<MerchantOffers.Row> source) {
+    private static List<TradeWire.Row> rows(List<MerchantOffers.Row> source, Optional<Stall.Haggle> haggle) {
         return source.stream().map(row -> new TradeWire.Row(row.id(), row.goods(), price(row.price()),
-                row.availableLots(), row.countFormat())).toList();
+                row.availableLots(), row.countFormat(),
+                haggle.filter(rule -> rule.open(row.goods())).isPresent())).toList();
     }
 
     private static List<TradeWire.Coin> coins(Map<String, Integer> counts) {

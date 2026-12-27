@@ -10,7 +10,9 @@ import dev.kizuna.meridian.inventory.MobInventories;
 import dev.kizuna.meridian.inventory.MobInventory;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
@@ -44,6 +46,11 @@ final class CounterFixture {
     final WanderingTrader actor;
 
     CounterFixture(MinecraftServer server, Setup setup) {
+        this(server, setup, goods -> Optional.empty());
+    }
+
+    /** {@code remark}：客人点到一样货时掌柜说的话。 */
+    CounterFixture(MinecraftServer server, Setup setup, Function<ItemStack, Optional<Component>> remark) {
         var player = player(server);
         var level = player.level();
         actor = EntityTypes.WANDERING_TRADER.create(level, EntitySpawnReason.COMMAND);
@@ -54,7 +61,8 @@ final class CounterFixture {
         actor.setCustomName(Component.literal("行脚货郎"));
         level.addFreshEntity(actor);
         carry(player, setup);
-        var stall = new Stall(till, CATALOG, actor, (viewer, merchant) -> true);
+        var stall = new Stall(till, CATALOG, actor, (viewer, merchant) -> true)
+                .with(new Stall.Counter(List.of(), Optional.empty(), remark));
         var pack = MobInventories.open(actor);
         for (int i = 0; i < MobInventory.SIZE; i++) {
             pack.extract(i, Integer.MAX_VALUE);

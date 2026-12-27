@@ -19,11 +19,13 @@ public final class TradeWire {
 
     private TradeWire() {}
 
-    public record Row(Identifier id, ItemStack goods, Component price, int available, String countFormat) {
+    /** {@code haggle}：这样货眼下能不能讲价。 */
+    public record Row(Identifier id, ItemStack goods, Component price, int available, String countFormat,
+                      boolean haggle) {
         static final StreamCodec<RegistryFriendlyByteBuf, Row> CODEC = StreamCodec.composite(
                 Identifier.STREAM_CODEC, Row::id, ItemStack.STREAM_CODEC, Row::goods,
                 ComponentSerialization.STREAM_CODEC, Row::price, ByteBufCodecs.VAR_INT, Row::available,
-                ByteBufCodecs.STRING_UTF8, Row::countFormat, Row::new);
+                ByteBufCodecs.STRING_UTF8, Row::countFormat, ByteBufCodecs.BOOL, Row::haggle, Row::new);
     }
 
     public record Coin(Identifier item, int count) {
@@ -86,6 +88,15 @@ public final class TradeWire {
         @Override public Type<Serve> type() { return TYPE; }
     }
 
+    /** 客人对买货那页的第 {@code index} 样讲价；{@code version} 是他看着的货单版次。 */
+    public record Haggle(UUID session, long version, int index) implements CustomPacketPayload {
+        public static final Type<Haggle> TYPE = typeId("trade_haggle");
+        public static final StreamCodec<RegistryFriendlyByteBuf, Haggle> CODEC = StreamCodec.composite(
+                UUIDUtil.STREAM_CODEC, Haggle::session, ByteBufCodecs.VAR_LONG, Haggle::version,
+                ByteBufCodecs.VAR_INT, Haggle::index, Haggle::new);
+        @Override public Type<Haggle> type() { return TYPE; }
+    }
+
     public record Close(UUID session) implements CustomPacketPayload {
         public static final Type<Close> TYPE = typeId("trade_close");
         public static final StreamCodec<RegistryFriendlyByteBuf, Close> CODEC =
@@ -100,13 +111,16 @@ public final class TradeWire {
                 Bill::change, Bill::new);
     }
 
-    public record Reply(UUID session, int sequence, Component notice, Optional<Bill> bill, Stock stock)
+    /** {@code remark} 是掌柜对刚点到的货说的话，或者对讲价的回话；没话说就空着。 */
+    public record Reply(UUID session, int sequence, Component notice, Optional<Bill> bill, Stock stock,
+                        Optional<Component> remark)
             implements CustomPacketPayload {
         public static final Type<Reply> TYPE = typeId("trade_reply");
         public static final StreamCodec<RegistryFriendlyByteBuf, Reply> CODEC = StreamCodec.composite(
                 UUIDUtil.STREAM_CODEC, Reply::session, ByteBufCodecs.VAR_INT, Reply::sequence,
                 ComponentSerialization.STREAM_CODEC, Reply::notice, ByteBufCodecs.optional(Bill.CODEC),
-                Reply::bill, Stock.CODEC, Reply::stock, Reply::new);
+                Reply::bill, Stock.CODEC, Reply::stock,
+                ByteBufCodecs.optional(ComponentSerialization.STREAM_CODEC), Reply::remark, Reply::new);
         @Override public Type<Reply> type() { return TYPE; }
     }
 

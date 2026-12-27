@@ -175,4 +175,121 @@ public final class LiveStallGameTest {
         }
         test.succeed();
     }
+
+    /** 在这扇窗里点一样货，取掌柜答的那一包。 */
+    private static TradeWire.Reply picked(MerchantFixture f, UUID session, MerchantOffers.Page page, int sequence) {
+        f.customer.connection().packets().clear();
+        long version = f.trades.view(f.player, session).version();
+        TradeCounter.receivePick(f.player, new TradeWire.Pick(session,
+                new MerchantService.Selection(version, page, 0, 1, sequence)));
+        return f.customer.connection().packets().stream().filter(ClientboundCustomPayloadPacket.class::isInstance)
+                .map(packet -> ((ClientboundCustomPayloadPacket) packet).payload())
+                .filter(TradeWire.Reply.class::isInstance).map(TradeWire.Reply.class::cast).findFirst().orElseThrow();
+    }
+
+    @GameTest
+    public void theKeeperSpeaksOfTheWareBeingLookedAt(GameTestHelper test) {
+        try (var f = new MerchantFixture(test)) {
+            stock(f);
+            f.carry(new ItemStack(Items.LEATHER, 2));
+            var praise = Component.literal("纸好");
+            var stall = new Host().stall(f).with(new Stall.Counter(List.of(), Optional.empty(),
+                    goods -> goods.is(Items.BOOK) ? Optional.of(praise) : Optional.empty()));
+            var session = window(f, stall);
+            var reply = picked(f, session, BUY, 1);
+            // 身上一文没有：买不起是一回事，话照说。
+            test.assertTrue(reply.bill().isEmpty() && reply.remark().equals(Optional.of(praise)), "点了书没听见说书的话");
+            test.assertTrue(picked(f, session, SELL, 2).remark().isEmpty(), "卖货那页不该夸客人的东西");
+            var silent = window(f, new Host().stall(f));
+            test.assertTrue(picked(f, silent, BUY, 1).remark().isEmpty(), "没备话的掌柜不该开口");
+        }
+        test.succeed();
+    }
+
+    @GameTest
+    public void theKeeperExplainsWhatHePaysAndWhyHeCannot(GameTestHelper test) {
+        try (var f = new MerchantFixture(test)) {
+            stock(f);
+            f.carry(MerchantFixture.cash(PURSE), new ItemStack(Items.LEATHER, 2));
+            var why = Component.literal("皮子蹭花了");
+            var tooDear = Component.literal("去镇上问问");
+            var rule = new Stall.Buying() {
+                @Override
+                public Optional<Component> note(ItemStack goods) {
+                    return goods.is(Items.LEATHER) ? Optional.of(why) : Optional.empty();
+                }
+
+                @Override
+                public Optional<Component> noFunds(ItemStack goods) {
+                    return goods.is(Items.LEATHER) ? Optional.of(tooDear) : Optional.empty();
+                }
+            };
+            var plain = new Host().stall(f);
+            var session = window(f, plain.with(plain.counter().buying(rule)));
+            var offer = picked(f, session, SELL, 1);
+            test.assertTrue(offer.bill().isPresent() && offer.notice().equals(why), "报了价没带上那句短话");
+            test.assertTrue(picked(f, session, BUY, 2).notice().equals(Component.empty()), "买货那页说了收货的话");
+            // 钱匣掏空，付不起。
+            var pack = MobInventories.open(f.stall.actor());
+            for (int slot = 0; slot < MobInventory.SIZE; slot++) {
+                pack.extract(slot, Integer.MAX_VALUE);
+            }
+            var refused = picked(f, session, SELL, 3);
+            test.assertTrue(refused.bill().isEmpty() && refused.notice().equals(tooDear), "付不起时没用他自己的话");
+            var silent = window(f, new Host().stall(f));
+            test.assertTrue(picked(f, silent, SELL, 1).notice().equals(TradeCounter.label("till_funds")),
+                    "没备话的掌柜没用通用的提示");
+        }
+        test.succeed();
+    }
+
+    @GameTest
+    public void hagglingReachesTheHostAndTheNewPriceComesBack(GameTestHelper test) {
+        try (var f = new MerchantFixture(test)) {
+            stock(f);
+            f.carry(MerchantFixture.cash(PURSE));
+            var host = new Host();
+            var asked = new int[1];
+            var answer = Component.literal("让你一文");
+            var rule = new Stall.Haggle() {
+                @Override
+                public boolean open(ItemStack goods) {
+                    return goods.is(Items.BOOK) && asked[0] == 0;
+                }
+
+                @Override
+                public Component ask(ItemStack goods) {
+                    asked[0]++;
+                    host.price--;
+                    return answer;
+                }
+            };
+            var session = window(f, host.stall(f).with(new Stall.Counter(List.of(), Optional.empty(),
+                    goods -> Optional.empty(), Optional.of(rule))));
+            var view = f.trades.view(f.player, session);
+            var old = f.quote(view, BUY, 0, 1);
+            f.customer.connection().packets().clear();
+            TradeCounter.haggle(f.player, new TradeWire.Haggle(session, view.version(), 0));
+            var reply = f.customer.connection().packets().stream()
+                    .filter(ClientboundCustomPayloadPacket.class::isInstance)
+                    .map(packet -> ((ClientboundCustomPayloadPacket) packet).payload())
+                    .filter(TradeWire.Reply.class::isInstance).map(TradeWire.Reply.class::cast).findFirst().orElseThrow();
+            test.assertTrue(asked[0] == 1 && reply.remark().equals(Optional.of(answer)), "讲价没传到宿主或者没带回话");
+            test.assertTrue(!reply.stock().buy().getFirst().haggle(), "讲过一次还摆着讲价按钮");
+            try {
+                f.confirm(old);
+                test.fail(Component.literal("讲下价来，旧报价还能成交"));
+            } catch (TradeRejected stale) {
+                test.assertTrue(stale.reason() == TradeRejected.Reason.STALE, "旧报价作废的缘由不对 " + stale.reason());
+            }
+            var fresh = f.trades.view(f.player, session);
+            // 改过的客户端再发一遍也不算。
+            TradeCounter.haggle(f.player, new TradeWire.Haggle(session, fresh.version(), 0));
+            test.assertTrue(asked[0] == 1, "不能讲了还讲成一次");
+            f.confirm(f.quote(f.trades.view(f.player, session), BUY, 0, 1));
+            test.assertTrue(MerchantFixture.count(f.purse(), CurrencyGameTest.CASH) == PURSE - (PRICE - 1),
+                    "没按讲下来的价收钱");
+        }
+        test.succeed();
+    }
 }

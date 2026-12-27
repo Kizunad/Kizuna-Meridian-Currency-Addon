@@ -13,6 +13,9 @@ final class TradeSession {
     final UUID id;
     final Component merchant;
     final Component greeting;
+    /** 名字旁边那句话：开窗时是招呼，客人自己点了一样货就换成掌柜对它说的。 */
+    Component words;
+    private boolean asked;
     /** 钱货两页以外的事：点了关窗，转给宿主。 */
     final List<TradeWire.Button> buttons;
     private final Consumer<CustomPacketPayload> send;
@@ -28,6 +31,7 @@ final class TradeSession {
         id = open.session();
         merchant = open.merchant();
         greeting = open.greeting();
+        words = greeting;
         buttons = open.buttons();
         stock = open.stock();
         this.send = send;
@@ -42,12 +46,18 @@ final class TradeSession {
 
     void turn(Page next) {
         page = next;
-        select(0);
+        row = 0;
+        lots = 1;
+        // 翻页时自动落在头一样上，不算他点的。
+        asked = false;
+        words = greeting;
+        request();
     }
 
     void select(int index) {
         row = index;
         lots = 1;
+        asked = true;
         request();
     }
 
@@ -109,6 +119,14 @@ final class TradeSession {
         }
         notice = reply.notice();
         bill = reply.bill().orElse(null);
+        if (incoming == TradeWire.INVALIDATED && reply.remark().isPresent()) {
+            // 讲价的回话：留着不让说货的话盖掉，再按新价要一次报价。
+            words = reply.remark().get();
+            asked = false;
+            request();
+        } else if (asked) {
+            reply.remark().ifPresent(remark -> words = remark);
+        }
     }
 
     record Payment(String label, List<TradeWire.Coin> coins) {}
@@ -118,6 +136,18 @@ final class TradeSession {
             case BUY -> List.of(new Payment("pay", bill.debit()), new Payment("change", bill.change()));
             case SELL -> List.of(new Payment("receive", bill.debit()), new Payment("give_change", bill.change()));
         };
+    }
+
+    /** 选中的这样货眼下能不能讲价。 */
+    boolean haggles() {
+        var rows = rows();
+        return page == Page.BUY && !rows.isEmpty() && rows.get(row).haggle();
+    }
+
+    void haggle() {
+        bill = null;
+        notice = Component.empty();
+        send.accept(new TradeWire.Haggle(id, stock.version(), row));
     }
 
     void serve(TradeWire.Button button) {

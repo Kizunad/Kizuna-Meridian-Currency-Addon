@@ -73,7 +73,8 @@ public final class TradeModule implements ClientModule {
         runtime.openWorkspace();
         host = Minecraft.getInstance().gui.screen();
         window = runtime.open(FEATURE, active.id.toString()).key();
-        active.select(0);
+        // 开窗自动落在头一样上，不算客人点的，招呼要留着。
+        active.request();
     }
 
     private void dismiss(UUID session) {
