@@ -282,6 +282,48 @@ public final class LiveStallGameTest {
         test.succeed();
     }
 
+    /** 卖成了告诉宿主一次，件数是这一笔的；同一张凭据重交不再说，买货不说。 */
+    @GameTest
+    public void theHostHearsOnceWhatHeBought(GameTestHelper test) {
+        try (var f = new MerchantFixture(test)) {
+            stock(f);
+            f.carry(MerchantFixture.cash(PURSE), new ItemStack(Items.LEATHER, 2));
+            var bought = new java.util.ArrayList<ItemStack>();
+            var rule = new Stall.Buying() {
+                @Override
+                public Optional<Component> note(ItemStack goods) {
+                    return Optional.empty();
+                }
+
+                @Override
+                public Optional<Component> noFunds(ItemStack goods) {
+                    return Optional.empty();
+                }
+
+                @Override
+                public void bought(ItemStack goods) {
+                    bought.add(goods);
+                }
+            };
+            var plain = new Host().stall(f);
+            var merchants = CurrencyService.get(test.getLevel().getServer()).merchants();
+            var view = merchants.open(f.player, plain.with(plain.counter().buying(rule)));
+            var sale = merchants.select(f.player, view.session(),
+                    new MerchantService.Selection(view.version(), SELL, 0, 2, 1));
+            test.assertTrue(bought.isEmpty(), "只报了价就说收下了");
+            merchants.confirm(f.player, sale.ticket());
+            merchants.confirm(f.player, sale.ticket());
+            test.assertTrue(bought.size() == 1 && bought.getFirst().is(Items.LEATHER) && bought.getFirst().getCount() == 2,
+                    "收下的东西没告诉宿主，或说错了：" + bought);
+            view = merchants.view(f.player, view.session());
+            var purchase = merchants.select(f.player, view.session(),
+                    new MerchantService.Selection(view.version(), BUY, 0, 1, 2));
+            merchants.confirm(f.player, purchase.ticket());
+            test.assertTrue(bought.size() == 1, "客人买货也说收下了");
+        }
+        test.succeed();
+    }
+
     @GameTest
     public void hagglingReachesTheHostAndTheNewPriceComesBack(GameTestHelper test) {
         try (var f = new MerchantFixture(test)) {

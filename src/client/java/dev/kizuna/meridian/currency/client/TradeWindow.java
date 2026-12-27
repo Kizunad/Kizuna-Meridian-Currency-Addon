@@ -42,10 +42,10 @@ final class TradeWindow extends BaseUIComponent {
     private static final int WIDE = 374;
     private static final int HALF = 2;
     private static final int NAME_LINES = 2;
-    /** 窗够高时招呼可以占两行；矮了只留一行，给货单和报价让地方。 */
+    /** 招呼最多占两行；矮窗里占了第二行，货单、报价或钱袋栏就放不下时，只留一行。 */
     private static final int GREETING_LINES = 2;
+    private static final String ELLIPSIS = "…";
     private static final int HAGGLE_FRACTION = 3;
-    private static final int TALL = 232;
     private static final int PRICE_COLUMN_FRACTION = 5;
     private static final int PAYMENT_LINE = LINE + PAD;
     /** 矮窗里要给掌柜的短话腾地方时，钱数几行收紧到这么高。 */
@@ -73,6 +73,7 @@ final class TradeWindow extends BaseUIComponent {
     final List<String> clipped = new ArrayList<>();
     List<String> noticeLines = List.of();
     List<String> headingLines = List.of();
+    List<String> greetingLines = List.of();
     Rect noticeArea;
     int walletTop;
 
@@ -109,6 +110,7 @@ final class TradeWindow extends BaseUIComponent {
         clipped.clear();
         noticeLines = List.of();
         headingLines = List.of();
+        greetingLines = List.of();
         noticeArea = null;
         listArea = null;
         int right = x + width - PAD;
@@ -154,29 +156,64 @@ final class TradeWindow extends BaseUIComponent {
         int widest = Math.max(font.width(greeting), font.width(session.greeting));
         if (width < WIDE || tabs - PAD - greetingX < widest) {
             var lines = wrap(session.words, right - left);
-            int held = Math.max(lines.size(), wrap(session.greeting, right - left).size());
-            if (height < TALL || held > GREETING_LINES) {
-                text(greeting, left, firstLine, right - left, MUTED);
-                ruleY = firstLine + LINE;
-            } else {
-                for (int i = 0; i < lines.size(); i++) {
-                    line(lines.get(i), left, firstLine + i * LINE, MUTED);
-                }
-                ruleY = firstLine + Math.max(1, held) * LINE;
+            int held = Math.clamp(Math.max(lines.size(), wrap(session.greeting, right - left).size()), 1, GREETING_LINES);
+            if (held > 1 && !roomy(left, right, services(left, right, firstLine + held * LINE, false /* draw */) + GAP)) {
+                held = 1;
             }
+            greeting(lines, held, left, right, firstLine);
+            ruleY = firstLine + held * LINE;
         } else {
             text(greeting, greetingX, top + GAP, tabs - PAD - greetingX, MUTED);
             ruleY = firstLine;
         }
         tab(Page.BUY, tabs, top);
         tab(Page.SELL, right - TAB, top);
-        ruleY = services(left, right, ruleY);
+        ruleY = services(left, right, ruleY, true /* draw */);
         rule(left, right, ruleY);
         return ruleY + GAP;
     }
 
-    /** 钱货两页办不了的事，一排按钮；一行摆不下就换行。返回下沿。 */
-    private int services(int left, int right, int top) {
+    /** 招呼写成 {@code held} 行；写不完的，末行收在省略号上。 */
+    private void greeting(List<FormattedText> lines, int held, int left, int right, int top) {
+        var shown = new ArrayList<>(lines.stream().map(FormattedText::getString).limit(held).toList());
+        if (lines.size() > held) {
+            String last = shown.removeLast();
+            shown.add(font.plainSubstrByWidth(last, Math.max(0, right - left - font.width(ELLIPSIS))) + ELLIPSIS);
+            clipped.add(session.words.getString() + " -> " + String.join("", shown));
+        }
+        for (int i = 0; i < shown.size(); i++) {
+            line(FormattedText.of(shown.get(i)), left, top + i * LINE, MUTED);
+        }
+        greetingLines = List.copyOf(shown);
+    }
+
+    /** 正文从 {@code body} 起，货单还摆得下两行、报价和按钮也不压钱袋栏。 */
+    private boolean roomy(int left, int right, int body) {
+        int bottom = y + height - PAD - WALLET;
+        boolean split = width >= WIDE;
+        if ((split || !details) && bottom - body < LINE + ROW * HALF) {
+            return false;
+        }
+        var rows = session.rows();
+        if (!split && !details || rows.isEmpty()) {
+            return true;
+        }
+        int from = split ? x + width / HALF + PAD : left;
+        int heading = wrap(rows.get(session.row).goods().getHoverName(), right - nameX(from)).size();
+        int debitY = body + Math.max(1, heading) * LINE + GAP + BUTTON + GAP + TIGHT_PAYMENT_LINE;
+        int notice = wrap(session.notice, right - from).size() * LINE;
+        int below = session.bill != null ? TIGHT_PAYMENT_LINE + LINE + notice : Math.max(TIGHT_PAYMENT_LINE + LINE, notice);
+        return debitY + below + GAP + BUTTON <= bottom;
+    }
+
+    /** 右栏标题行里，货名从哪儿起。 */
+    private int nameX(int left) {
+        return width < WIDE ? left + TAB + GAP
+                : left + font.width(label(session.page == Page.BUY ? "order_buy" : "order_sell").getString()) + PAD;
+    }
+
+    /** 钱货两页办不了的事，一排按钮；一行摆不下就换行。返回下沿；{@code draw} 为假只量不画。 */
+    private int services(int left, int right, int top, boolean draw) {
         if (session.buttons.isEmpty()) {
             return top;
         }
@@ -189,10 +226,12 @@ final class TradeWindow extends BaseUIComponent {
                 buttonX = left;
                 rowY += BUTTON + GAP;
             }
-            button(new Rect(buttonX, rowY, wide, BUTTON), button.id().toString(), name, TEXT, () -> {
-                session.serve(button);
-                leave.run();
-            });
+            if (draw) {
+                button(new Rect(buttonX, rowY, wide, BUTTON), button.id().toString(), name, TEXT, () -> {
+                    session.serve(button);
+                    leave.run();
+                });
+            }
             buttonX += wide + GAP;
         }
         return rowY + BUTTON + GAP;
@@ -219,7 +258,9 @@ final class TradeWindow extends BaseUIComponent {
         int priceX = right - priceWidth;
         int stockX = priceX - stockWidth;
         text(label("list").getString(), left, top, stockX - left, TEXT);
-        text(label("remaining").getString(), stockX, top, stockWidth, MUTED);
+        // 卖货页这个数是店家还收的和客人身上有的里小的那个。
+        String stock = session.page == Page.BUY ? "remaining" : "remaining_sell";
+        text(label(stock).getString(), stockX, top, stockWidth, MUTED);
         right(label("price").getString(), priceX, right, top, MUTED);
         int start = top + LINE;
         listArea = new Rect(left, start, right - left, Math.max(1, bottom - start));
@@ -285,16 +326,11 @@ final class TradeWindow extends BaseUIComponent {
     }
 
     private void detail(int left, int right, int top) {
-        boolean buying = session.page == Page.BUY;
-        String title = buying ? "order_buy" : "order_sell";
-        int nameX;
+        int nameX = nameX(left);
         if (width < WIDE) {
             button(new Rect(left, top, TAB, LINE), "back", ACCENT, () -> details = false);
-            nameX = left + TAB + GAP;
         } else {
-            String heading = label(title).getString();
-            nameX = left + font.width(heading) + PAD;
-            text(heading, left, top, right - left, TEXT);
+            text(label(session.page == Page.BUY ? "order_buy" : "order_sell").getString(), left, top, right - left, TEXT);
         }
         var rows = session.rows();
         if (!rows.isEmpty()) {
@@ -340,7 +376,12 @@ final class TradeWindow extends BaseUIComponent {
                 below += notice(left, right, debitY + below, MUTED);
             }
         } else {
-            // 提示超过原有两行空位时，按钮按实际行数下移。
+            // 提示超过原有两行空位时，按钮按实际行数下移；和报得出价时一样，放不下先收紧。
+            int needed = Math.max(below, wrap(session.notice, right - left).size() * LINE);
+            if (debitY + needed + GAP + BUTTON > y + height - PAD - WALLET) {
+                debitY -= PAYMENT_LINE - TIGHT_PAYMENT_LINE;
+                below -= PAYMENT_LINE - TIGHT_PAYMENT_LINE;
+            }
             below = Math.max(below, notice(left, right, debitY, ACCENT));
         }
         int confirmY = debitY + below + GAP;

@@ -64,6 +64,8 @@ public final class TradeWindowTest implements FabricClientGameTest {
     private static final String FULL = "他把卷子转过来冲着你：「照着图走，认得几个字就够使了。」";
     private static final String FOLDED =
             "他把卷子摊开，指头顺着墨线一路划到底：「路都画在上头，腿脚跟不跟得上，那就看你自己的了。」";
+    /** 三行也写不完：末行要收在省略号上。 */
+    private static final String ENDLESS = FOLDED + FULL + FOLDED;
     private Language languageBefore;
     private record Size(String name, int width, int height) {}
     private ClientGameTestContext ctx;
@@ -433,15 +435,16 @@ public final class TradeWindowTest implements FabricClientGameTest {
 
     /**
      * 点一样货，招呼那一行换成掌柜说它的话：短的一句、正式掌柜里最长的那么长一句、要折两行的一句，三种窗口大小各拍。
-     * 正式那么长的在 854 要整句画出，折两行的在窄而高的窗里要整句画出；矮窄窗只留一行，长句会截，拍下来看。
+     * 正式那么长的在 854 要整句画出，折两行的在窄而高的窗里要整句画出；矮窄窗也要画全两行。
+     * 再长的写不完，末行收在省略号上。哪一种都不许把按钮挤到钱袋栏上。
      */
     private void remarks() {
         for (var scene : List.of(new Remark(new Size("854", SMALL, SHORT), FULL_WIDTH, List.of(BRIEF, FULL)),
-                new Remark(new Size("narrow", SMALL, SHORT), NARROW, List.of(BRIEF)),
+                new Remark(new Size("narrow", SMALL, SHORT), NARROW, List.of(BRIEF, FULL, FOLDED)),
                 new Remark(new Size("narrow-tall", WIDE, TALL), NARROW, List.of(BRIEF, FULL, FOLDED)))) {
             size = scene.size();
             resize();
-            for (var words : List.of(BRIEF, FULL, FOLDED)) {
+            for (var words : List.of(BRIEF, FULL, FOLDED, ENDLESS)) {
                 var fixture = server.computeOnServer(s -> new CounterFixture(s, Setup.STOCK,
                         goods -> Optional.of(Component.literal(goods.is(Items.TORCH) ? words : BRIEF))));
                 ctx.waitFor(client -> module.view != null);
@@ -459,12 +462,20 @@ public final class TradeWindowTest implements FabricClientGameTest {
                 ctx.waitFor(client -> state().words.getString().equals(words));
                 awaitBill();
                 ctx.waitTicks(SETTLE);
-                String name = words.equals(BRIEF) ? "brief" : words.equals(FULL) ? "full" : "folded";
+                String name = words.equals(BRIEF) ? "brief" : words.equals(FULL) ? "full" : words.equals(FOLDED) ? "folded" : "endless";
                 shot("remark-" + name);
                 report("remark-" + name);
                 ctx.runOnClient(client -> require(!scene.whole().contains(words)
                         || module.view.clipped.stream().noneMatch(text -> text.startsWith(words)),
                         "remark_replaces_greeting: " + size.name() + " 没画全 " + words));
+                ctx.runOnClient(client -> {
+                    var shown = module.view.greetingLines;
+                    require(!words.equals(ENDLESS) || shown.getLast().endsWith("…"),
+                            "remark_replaces_greeting: " + size.name() + " 截断了没有省略号 " + shown);
+                    var button = module.view.target("purchase").rect();
+                    require(button.y() + button.height() <= module.view.walletTop,
+                            "remark_replaces_greeting: " + size.name() + " 按钮压住钱袋栏");
+                });
                 closeByTitle();
                 server.runOnServer(s -> fixture.actor.discard());
             }

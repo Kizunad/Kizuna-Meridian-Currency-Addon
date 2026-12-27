@@ -61,15 +61,17 @@ public final class CurrencyMod implements ModInitializer {
         ServerLifecycleEvents.SERVER_STOPPED.register(CurrencyService::close);
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) ->
                 CurrencyService.get(server).merchants().disconnected(handler.player));
-        ServerLifecycleEvents.SERVER_STARTED.register(server -> CurrencyService.get(server));
         ServerLifecycleEvents.AFTER_SAVE.register((server, flush, force) -> CurrencyService.tidy(server));
+        ServerLifecycleEvents.SERVER_STARTED.register(server -> {
+            var broken = CurrencyService.get(server).merchants().broken();
+            // 玩家那边只少一份货单；开发时照样停下，哪个仓的货单写坏了，那个仓的 GameTest 就起不来。
+            if (!broken.isEmpty() && FabricLoader.getInstance().isDevelopmentEnvironment()) {
+                throw new IllegalStateException("商人货单写坏了：" + broken);
+            }
+        });
         ServerLifecycleEvents.END_DATA_PACK_RELOAD.register((server, resources, success) -> {
             if (success) {
-                try {
-                    CurrencyService.get(server).merchants().reload(resources);
-                } catch (IllegalArgumentException invalid) {
-                    org.slf4j.LoggerFactory.getLogger("meridian_currency").error("保留重载前的商人货单", invalid);
-                }
+                CurrencyService.get(server).merchants().reload(resources);
             }
         });
         ServerTickEvents.END_SERVER_TICK.register(server -> CurrencyService.get(server).merchants().expire());

@@ -11,12 +11,14 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import net.minecraft.resources.FileToIdConverter;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.util.GsonHelper;
 import net.minecraft.world.item.ItemStack;
+import org.slf4j.LoggerFactory;
 
 /** 每份物品的组件和件数都来自服务端数据包。公开的物品栈是副本。 */
 public final class MerchantOffers {
@@ -92,19 +94,31 @@ public final class MerchantOffers {
         this.sell = List.copyOf(sell);
     }
 
-    static Map<Identifier, MerchantOffers> load(MinecraftServer server, ResourceManager resources) {
+    /** 读完一遍的结果：{@code broken} 是写坏的那几份，其中以前读成过的沿用旧的，仍在 {@code catalogs} 里。 */
+    record Loaded(Map<Identifier, MerchantOffers> catalogs, Set<Identifier> broken) {}
+
+    /** 一份写坏只影响那一份：记一行错误，有旧的用旧的，没有就当没有这份货单，别的照读。 */
+    static Loaded load(MinecraftServer server, ResourceManager resources, Map<Identifier, MerchantOffers> previous) {
         var ops = server.registryAccess().createSerializationContext(JsonOps.INSTANCE);
         var catalogs = new HashMap<Identifier, MerchantOffers>();
+        var broken = new HashSet<Identifier>();
         for (var entry : FILES.listMatchingResources(resources).entrySet()) {
             var file = entry.getKey();
+            var id = FILES.fileToId(file);
             try (var reader = entry.getValue().openAsReader()) {
                 var json = GsonHelper.convertToJsonObject(JsonParser.parseReader(reader), "货单");
-                catalogs.put(FILES.fileToId(file), parse(ops, json));
+                catalogs.put(id, parse(ops, json));
             } catch (IOException | RuntimeException invalid) {
-                throw new IllegalArgumentException("无法读取商人货单 " + file, invalid);
+                broken.add(id);
+                var old = previous.get(id);
+                if (old != null) {
+                    catalogs.put(id, old);
+                }
+                LoggerFactory.getLogger("meridian_currency").error("商人货单 {} 写坏了，{}", file,
+                        old == null ? "跳过这一份" : "沿用重载前的", invalid);
             }
         }
-        return Map.copyOf(catalogs);
+        return new Loaded(Map.copyOf(catalogs), Set.copyOf(broken));
     }
 
     static MerchantOffers parse(DynamicOps<JsonElement> ops, JsonObject json) {

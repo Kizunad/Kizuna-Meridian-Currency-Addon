@@ -115,6 +115,11 @@ public final class TradeCounter {
 
     /** 内容宿主完成交互准入后打开窗口。摊位身份和初始实物沿用交易服务。 */
     public static void open(ServerPlayer player, Stall stall, Component greeting) {
+        if (!merchants(player).listed(stall)) {
+            // 货单写坏了或没装：客人只看到今天没货，宿主那边照常往下走。
+            player.sendSystemMessage(label("no_offers"));
+            return;
+        }
         var view = merchants(player).open(player, stall);
         var session = view.session();
         WATCHERS.put(player, new Watching(session, view));

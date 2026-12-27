@@ -9,6 +9,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
@@ -29,7 +30,7 @@ public final class MerchantService {
     }
     public record Quoted(Ticket ticket, Price price, CurrencyService.Movement money) {}
 
-    private record Pending(Ticket ticket, CurrencyService.Quote quote) {}
+    private record Pending(Ticket ticket, CurrencyService.Quote quote, MerchantOffers.Page page, ItemStack goods) {}
     private record Issued(UUID owner, UUID stall, Ticket ticket, UUID operation) {}
     private static final Gson JSON = new Gson();
 
@@ -56,7 +57,8 @@ public final class MerchantService {
     private final CurrencyService currency;
     private final Path issued;
     private final Map<UUID, Session> sessions = new HashMap<>();
-    private Map<Identifier, MerchantOffers> catalogs;
+    private Map<Identifier, MerchantOffers> catalogs = Map.of();
+    private Set<Identifier> broken = Set.of();
     private long version;
 
     MerchantService(MinecraftServer server, CurrencyService currency, Path directory) {
@@ -68,10 +70,16 @@ public final class MerchantService {
 
     void reload(ResourceManager resources) {
         requireThread();
-        var next = MerchantOffers.load(server, resources);
-        catalogs = next;
+        var loaded = MerchantOffers.load(server, resources, catalogs);
+        catalogs = loaded.catalogs();
+        broken = loaded.broken();
         version = Math.incrementExact(version);
         sessions.values().forEach(session -> session.pending = null);
+    }
+
+    /** 上一次读货单时写坏了的那几份。 */
+    Set<Identifier> broken() {
+        return broken;
     }
 
     public View open(ServerPlayer player, Stall stall) {
@@ -131,7 +139,7 @@ public final class MerchantService {
         var branch = offer.id().withPrefix(page.name().toLowerCase(java.util.Locale.ROOT) + "/");
         var ticket = new Ticket(session.id, branch, session.sequence);
         // 报价只留在内存；确认前才落盘凭据，加减份数不写盘。
-        session.pending = new Pending(ticket, quote);
+        session.pending = new Pending(ticket, quote, page, goods);
         return new Quoted(ticket, total, quote.money());
     }
 
@@ -172,7 +180,11 @@ public final class MerchantService {
             persist(new Issued(owner, session.stall.id(), ticket, operation));
             session.persisted = ticket;
         }
-        return currency.settle(operation, pending.quote());
+        var receipt = currency.settle(operation, pending.quote());
+        if (pending.page() == MerchantOffers.Page.SELL) {
+            session.stall.counter().buying().ifPresent(rule -> rule.bought(pending.goods().copy()));
+        }
+        return receipt;
     }
 
     private void persist(Issued binding) {
@@ -231,7 +243,8 @@ public final class MerchantService {
                 || !listed(session.stall));
     }
 
-    private boolean listed(Stall stall) {
+    /** 这个摊位眼下有没有货单：现开的总有，写在数据包里的要读成过。 */
+    boolean listed(Stall stall) {
         return stall.live().isPresent() || catalogs.containsKey(stall.catalog());
     }
 

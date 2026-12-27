@@ -93,7 +93,7 @@ public record Stall(UUID id, Identifier catalog, Mob actor, BiPredicate<ServerPl
         Component ask(ItemStack goods);
     }
 
-    /** 卖货那页，掌柜对客人要卖的东西怎么说；两句都给空的就只用通用的提示。 */
+    /** 卖货那页，掌柜对客人要卖的东西怎么说（两句都给空的就只用通用的提示），以及收下以后做什么。 */
     public interface Buying {
         /** 报得出价时，写在右栏钱数底下的一句短话（为什么是这个价）。 */
         Optional<Component> note(ItemStack goods);
@@ -105,6 +105,9 @@ public record Stall(UUID id, Identifier catalog, Mob actor, BiPredicate<ServerPl
         default Optional<Component> declines(ItemStack goods) {
             return Optional.empty();
         }
+
+        /** 钱货两清以后告诉宿主收了什么；{@code goods} 是这一笔的全部件数，一笔只告诉一次。 */
+        default void bought(ItemStack goods) { }
     }
 
     /** 窗里的一个按钮；{@code action} 在服务端主线程跑，那时窗口已经关了。 */
