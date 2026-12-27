@@ -12,8 +12,13 @@ final class PaymentPlanner {
     // 穷举下去一次报价能卡几秒；所以每次报价的搜索结点和试放次数都有上限，用完就按已知结果收手。
     static final int NODE_LIMIT = 2048;
     static final int DELIVERY_LIMIT = 32;
-    private int nodesLeft = NODE_LIMIT;
-    private int deliveriesLeft = DELIVERY_LIMIT;
+    /** 额度里留出这一份，前面没找全时照「少找零」的次序再找一遍。 */
+    private static final int NODE_RESERVE = NODE_LIMIT / 4;
+    private static final int DELIVERY_RESERVE = DELIVERY_LIMIT / 4;
+    private int nodesLeft = NODE_LIMIT - NODE_RESERVE;
+    private int deliveriesLeft = DELIVERY_LIMIT - DELIVERY_RESERVE;
+    /** 找零先给大面额。 */
+    private boolean largeChange = true;
     private final SettlementPlan.Wallets wallets;
     private final ItemStack goods;
     private final boolean meld;
@@ -72,17 +77,22 @@ final class PaymentPlanner {
         if (maximum[0] < price) {
             throw new TradeRejected(TradeRejected.Reason.FUNDS);
         }
+        var carried = carriedFirst(price);
+        if (carried != null) {
+            return carried;
+        }
         // 先找刚好付清的组合；受格位或面额约束时再用双方库存求解。
         var exact = search(0, price, 0);
         if (exact != null) {
             return exact;
         }
-        if (exhausted()) {
-            throw new TradeRejected(refusal);
-        }
         var best = search(0, price, change[0]);
         if (best == null) {
-            throw new TradeRejected(refusal);
+            best = exhausted() ? plainChange(price) : null;
+            if (best == null) {
+                throw new TradeRejected(refusal);
+            }
+            return best;
         }
         // 有零钱可找时选实物找零总值最小的一组，避免拿走多余的大锭再等额退钱。
         long low = 1;
@@ -97,16 +107,54 @@ final class PaymentPlanner {
                 high = refundValue(candidate) - 1;
             }
         }
-        // 额度用完时 best 仍是一组能交割的方案，只是找零未必最少。
+        if (exhausted()) {
+            // 额度用完了，best 可能是多掏小钱换回大钱的那种绕法；再照不绕的次序找一遍，谁找零少用谁。
+            var plain = plainChange(price);
+            if (plain != null && refundValue(plain) < refundValue(best)) {
+                return plain;
+            }
+        }
         return best;
     }
 
+    /** 动用留出的额度，每种面额都先试多付、少找，头一个找到的就不绕。 */
+    private SettlementPlan plainChange(long price) {
+        nodesLeft += NODE_RESERVE;
+        deliveriesLeft += DELIVERY_RESERVE;
+        largeChange = false;
+        return search(0, price, change[0]);
+    }
+
+    private SettlementPlan carriedFirst(long price) {
+        return CarriedFirst.pay(wallets, stock.stream().map(Stock::coin).toList(), price,
+                debit -> SettlementPlan.transfer(wallets, debit, List.of(), goods, meld));
+    }
+
+    /** 只找刚好付清的组合，不动收款方的钱。 */
+    SettlementPlan exact(long price) {
+        var carried = carriedFirst(price);
+        if (carried != null) {
+            return carried;
+        }
+        var plan = search(0, price, 0);
+        if (plan == null) {
+            throw new TradeRejected(refusal);
+        }
+        return plan;
+    }
+
+    /** 只剩 nodes 个结点可用，核额度用完时的退路。 */
+    PaymentPlanner starved(int nodes) {
+        nodesLeft = nodes;
+        return this;
+    }
+
     int nodesUsed() {
-        return NODE_LIMIT - nodesLeft;
+        return (largeChange ? NODE_LIMIT - NODE_RESERVE : NODE_LIMIT) - nodesLeft;
     }
 
     int deliveriesUsed() {
-        return DELIVERY_LIMIT - deliveriesLeft;
+        return (largeChange ? DELIVERY_LIMIT - DELIVERY_RESERVE : DELIVERY_LIMIT) - deliveriesLeft;
     }
 
     private boolean exhausted() {
@@ -141,7 +189,10 @@ final class PaymentPlanner {
         // 界限夹在可用件数内，避免对价格逐文建表或从一端盲目穷举。
         long low = Math.max(available, Math.ceilDiv(saturatedSubtract(remaining, maximum[index + 1]), value));
         long high = Math.min(row.payment(), Math.floorDiv(saturatedSubtract(remaining, -followingChange), value));
-        for (long count = high; count >= low; count--) {
+        // 付款从多到少试；找零先给大面额，钱匣有几块给几块，客人少占格子。
+        long paying = largeChange ? Math.max(0, high - Math.max(low, 1) + 1) : high - low + 1;
+        for (long step = 0; step <= high - low; step++) {
+            long count = step < paying ? high - step : low + step - paying;
             counts[index] = Math.toIntExact(count);
             long transfer = value * count;
             long remainingBudget = budget + Math.min(0, transfer);

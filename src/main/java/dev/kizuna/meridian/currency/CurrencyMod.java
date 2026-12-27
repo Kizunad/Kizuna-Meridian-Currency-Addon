@@ -23,6 +23,7 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.tags.TagKey;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.ItemLore;
@@ -30,6 +31,9 @@ import net.minecraft.world.item.component.ItemLore;
 public final class CurrencyMod implements ModInitializer {
     private static final String CATALOG_KEY = "meridian_currency:catalog";
     public static final Identifier TAB = Identifier.parse("meridian_currency:money");
+    /** 挂在腰上时里面的钱算随身钱的袋子。 */
+    public static final TagKey<Item> COIN_PURSES = TagKey.create(Registries.ITEM,
+            Identifier.parse("meridian_currency:coin_purses"));
     static final AttachmentType<Long> LAST_PAYMENT = AttachmentRegistry.create(
             Identifier.parse("meridian_currency:last_payment"),
             builder -> builder.persistent(Codec.LONG).copyOnDeath());
@@ -58,6 +62,7 @@ public final class CurrencyMod implements ModInitializer {
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) ->
                 CurrencyService.get(server).merchants().disconnected(handler.player));
         ServerLifecycleEvents.SERVER_STARTED.register(server -> CurrencyService.get(server));
+        ServerLifecycleEvents.AFTER_SAVE.register((server, flush, force) -> CurrencyService.tidy(server));
         ServerLifecycleEvents.END_DATA_PACK_RELOAD.register((server, resources, success) -> {
             if (success) {
                 try {

@@ -16,11 +16,12 @@ record SettlementPlan(List<ItemStack> payer, List<ItemStack> payee, List<Currenc
     record Wallets(List<ItemStack> payer, List<ItemStack> payee) {}
     private enum Side { PAYER, PAYEE }
     private record Pool(ItemStack sample, int available) {}
-    private record Demand(Side side, int count, List<Pool> pools) {}
+    /** first 是照次序该先拿的那几样；放不下再逐一试别的搭配。 */
+    private record Demand(Side side, int count, List<Pool> pools, List<Pool> first) {}
     private record Pick(Side side, ItemStack sample, int count) {}
 
     static List<ItemStack> copy(List<ItemStack> slots) {
-        return new ArrayList<>(slots.stream().map(ItemStack::copy).toList());
+        return PurseSlots.copy(slots);
     }
 
     static SettlementPlan transfer(Wallets wallets, List<CurrencyCatalog.Bundle> debit,
@@ -59,7 +60,12 @@ record SettlementPlan(List<ItemStack> payer, List<ItemStack> payee, List<Currenc
             if (pools.stream().mapToInt(Pool::available).sum() < bundle.count()) {
                 throw new TradeRejected(TradeRejected.Reason.GOODS);
             }
-            demands.add(new Demand(side, bundle.count(), pools));
+            var first = new ArrayList<Pool>();
+            if (pools.size() > 1 && PurseSlots.purseStart(slots) < slots.size()) {
+                // 刻过字和没刻字的分在身上、袋里两处时，仍要先拿身上的。
+                take(copy(slots), stack -> stack.is(item), bundle.count()).forEach(stack -> addToPool(first, stack));
+            }
+            demands.add(new Demand(side, bundle.count(), pools, first));
         }
     }
 
@@ -85,7 +91,17 @@ record SettlementPlan(List<ItemStack> payer, List<ItemStack> payee, List<Currenc
             if (index == demands.size()) {
                 return fit();
             }
-            return select(index, 0, demands.get(index).count());
+            var demand = demands.get(index);
+            if (!demand.first().isEmpty()) {
+                int before = picks.size();
+                demand.first().forEach(pool -> picks.add(new Pick(demand.side(), pool.sample(), pool.available())));
+                var result = nextDemand(index + 1);
+                picks.subList(before, picks.size()).clear();
+                if (result != null) {
+                    return result;
+                }
+            }
+            return select(index, 0, demand.count());
         }
 
         private Wallets select(int index, int variant, int remaining) {
@@ -162,8 +178,7 @@ record SettlementPlan(List<ItemStack> payer, List<ItemStack> payee, List<Currenc
     /** 按目录登记的等值拆兑把小钱并成大面额；刻字、改名的钱原样留着。 */
     private static final class Meld {
         static boolean plainCoin(ItemStack stack) {
-            return !stack.isEmpty() && stack.getComponentsPatch().isEmpty() && CurrencyMod.catalog().denominations()
-                    .stream().anyMatch(coin -> coin.item().equals(BuiltInRegistries.ITEM.getKey(stack.getItem())));
+            return stack.getComponentsPatch().isEmpty() && CurrencyMod.catalog().isMoney(stack);
         }
 
         static List<ItemStack> up(List<ItemStack> coins) {
@@ -200,6 +215,16 @@ record SettlementPlan(List<ItemStack> payer, List<ItemStack> payee, List<Currenc
         }
     }
 
+    /** 没刻字、没改名的钱，才能并、能拆。 */
+    static boolean plainCoin(ItemStack stack) {
+        return Meld.plainCoin(stack);
+    }
+
+    /** 把小钱并成大面额，总文数不变。 */
+    static List<ItemStack> meld(List<ItemStack> coins) {
+        return Meld.up(coins);
+    }
+
     static int count(List<ItemStack> slots, Identifier id) {
         var item = BuiltInRegistries.ITEM.getOptional(id).orElseThrow();
         return slots.stream().filter(stack -> stack.is(item)).mapToInt(ItemStack::getCount).reduce(0, Math::addExact);
@@ -210,10 +235,12 @@ record SettlementPlan(List<ItemStack> payer, List<ItemStack> payee, List<Currenc
     }
 
     static List<ItemStack> take(List<ItemStack> slots, Predicate<ItemStack> matches, int count) {
-        // 优先取小栈；同物品带不同组件时仍按各自实物交割。
+        // 先拿随身格里的，拿完再动钱袋；同一处优先取小栈。同物品带不同组件时仍按各自实物交割。
+        int purse = PurseSlots.purseStart(slots);
         var indices = IntStream.range(0, slots.size()).boxed()
                 .filter(index -> matches.test(slots.get(index)))
-                .sorted(Comparator.comparingInt(index -> slots.get(index).getCount()))
+                .sorted(Comparator.comparing((Integer index) -> index >= purse)
+                        .thenComparingInt(index -> slots.get(index).getCount()))
                 .toList();
         var taken = new ArrayList<ItemStack>();
         int remaining = count;
@@ -230,22 +257,36 @@ record SettlementPlan(List<ItemStack> payer, List<ItemStack> payee, List<Currenc
     }
 
     static void insert(List<ItemStack> slots, List<ItemStack> incoming) {
+        // 钱先进腰上的钱袋（先并堆再占空格），放不下的再进随身格；货物不进钱袋。
+        int purse = PurseSlots.purseStart(slots);
         for (var stack : incoming) {
-            for (var existing : slots) {
-                if (ItemStack.isSameItemSameComponents(existing, stack)) {
-                    int moved = Math.min(stack.getCount(), existing.getMaxStackSize() - existing.getCount());
-                    existing.grow(moved);
-                    stack.shrink(moved);
-                    if (stack.isEmpty()) {
-                        break;
-                    }
-                }
+            if (CurrencyMod.catalog().isMoney(stack)) {
+                stack = stow(slots.subList(purse, slots.size()), stack);
             }
-            if (!stack.isEmpty()) {
-                int empty = IntStream.range(0, slots.size()).filter(i -> slots.get(i).isEmpty()).findFirst()
-                        .orElseThrow(() -> new TradeRejected(TradeRejected.Reason.SPACE));
-                slots.set(empty, stack);
+            if (!stow(slots.subList(0, purse), stack).isEmpty()) {
+                throw new TradeRejected(TradeRejected.Reason.SPACE);
             }
         }
+    }
+
+    /** 先并进同种没满的栈，再占空格；一栈不超过堆叠上限。返回没放下的。 */
+    private static ItemStack stow(List<ItemStack> slots, ItemStack stack) {
+        for (var existing : slots) {
+            if (ItemStack.isSameItemSameComponents(existing, stack)) {
+                int moved = Math.min(stack.getCount(), existing.getMaxStackSize() - existing.getCount());
+                existing.grow(moved);
+                stack.shrink(moved);
+            }
+            if (stack.isEmpty()) {
+                return ItemStack.EMPTY;
+            }
+        }
+        for (int slot = 0; slot < slots.size(); slot++) {
+            if (slots.get(slot).isEmpty()) {
+                slots.set(slot, stack);
+                return ItemStack.EMPTY;
+            }
+        }
+        return stack;
     }
 }

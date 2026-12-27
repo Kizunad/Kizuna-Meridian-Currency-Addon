@@ -1,8 +1,12 @@
 package dev.kizuna.meridian.currency;
 
+import dev.kizuna.backpack3d.api.WornPouches.PouchCell;
+import dev.kizuna.backpack3d.api.WornPouches;
 import dev.kizuna.meridian.inventory.MobInventories;
 import java.util.ArrayList;
 import java.util.List;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.player.Inventory;
@@ -27,10 +31,26 @@ public abstract sealed class CurrencyAccount permits CurrencyAccount.PlayerAccou
     public abstract List<ItemStack> contents();
     abstract long watermark();
     abstract int edits();
-    abstract void install(long sequence, List<CurrencyJournal.Slot> slots);
+    /** 照流水换成成交后的样子；carried 只有玩家一侧才有，旧流水里也没有。 */
+    abstract void install(long sequence, CurrencyJournal.Image image);
 
-    int storageSlot(int index) {
-        return index;
+    /** 成交后的整幅库存，和流水一起刷盘；after 与 {@link #contents} 同序同长。只算不写。 */
+    CurrencyJournal.Image image(List<ItemStack> after) {
+        return new CurrencyJournal.Image(slots(after), null /* carried */);
+    }
+
+    /** 格子的来历。报价后换了一只钱袋，哪怕里面的钱一样多，也算库存变了。 */
+    List<?> layout() {
+        return List.of();
+    }
+
+    final List<CurrencyJournal.Slot> slots(List<ItemStack> after) {
+        // 原版背包上次落盘可能早于报价前的移格。包括空位的成交后整幅槽位才能覆盖旧位置。
+        var slots = new ArrayList<CurrencyJournal.Slot>(after.size());
+        for (int slot = 0; slot < after.size(); slot++) {
+            slots.add(new CurrencyJournal.Slot(slot, owner.snapshot(after.get(slot))));
+        }
+        return slots;
     }
 
     static final class PlayerAccount extends CurrencyAccount {
@@ -52,14 +72,47 @@ public abstract sealed class CurrencyAccount permits CurrencyAccount.PlayerAccou
 
         @Override
         public List<ItemStack> contents() {
+            // 随身格在前，腰上钱袋的格在后；钱袋格只收钱，见 PurseSlots。
             var inventory = player.getInventory();
-            return accessibleSlots.stream().map(inventory::getItem).map(ItemStack::copy).toList();
+            var carried = accessibleSlots.stream().map(inventory::getItem).map(ItemStack::copy).toList();
+            return new PurseSlots(carried, purses().stream().map(PouchCell::stack).toList());
+        }
+
+        private List<PouchCell> purses() {
+            return WornPouches.cells(player, PlayerAccount::isPurse, CurrencyMod.catalog()::isMoney);
+        }
+
+        private static boolean isPurse(Identifier type) {
+            return BuiltInRegistries.ITEM.get(type).map(item -> item.is(CurrencyMod.COIN_PURSES)).orElse(false);
         }
 
         @Override
-        int storageSlot(int index) {
-            // 日志使用原版库存槽号，重启后即使菜单布局变化也能回到原格。
-            return accessibleSlots.get(index);
+        List<?> layout() {
+            return purses().stream().map(PlayerAccount::place).toList();
+        }
+
+        private static List<Object> place(PouchCell cell) {
+            return List.of(cell.container(), cell.x(), cell.y(), cell.z());
+        }
+
+        @Override
+        CurrencyJournal.Image image(List<ItemStack> after) {
+            // 记原版全部格和整份随身存档。玩家文件可能比流水旧：上次落盘后把钱从格子挪进钱袋、
+            // 把钱袋从腰上摘进格子，只补其中一部分就会丢钱，或让同一只钱袋出现两份。
+            var inventory = player.getInventory();
+            var whole = new ArrayList<ItemStack>();
+            for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+                whole.add(inventory.getItem(slot).copy());
+            }
+            for (int index = 0; index < accessibleSlots.size(); index++) {
+                whole.set(accessibleSlots.get(index), after.get(index));
+            }
+            var cells = new ArrayList<PouchCell>();
+            for (var cell : purses()) {
+                cells.add(cell.with(after.get(accessibleSlots.size() + cells.size())));
+            }
+            var image = WornPouches.image(player, whole, cells);
+            return new CurrencyJournal.Image(slots(image.inventory()), CurrencyJournal.pack(image.data()));
         }
 
         @Override
@@ -77,15 +130,18 @@ public abstract sealed class CurrencyAccount permits CurrencyAccount.PlayerAccou
         }
 
         @Override
-        void install(long sequence, List<CurrencyJournal.Slot> slots) {
+        void install(long sequence, CurrencyJournal.Image image) {
             // 附件和背包写入同一份玩家存档；原版重新读到旧档时可按流水号重放。
             Inventory inventory = player.getInventory();
-            for (var slot : slots) {
+            for (var slot : image.slots()) {
                 int index = slot.index();
                 var target = owner.decode(slot.stack());
                 if (!ItemStack.matches(inventory.getItem(index), target)) {
                     inventory.setItem(index, target);
                 }
+            }
+            if (image.carried() != null) {
+                WornPouches.restore(player, CurrencyJournal.unpack(image.carried()));
             }
             player.setAttached(CurrencyMod.LAST_PAYMENT, sequence);
             inventory.setChanged();
@@ -121,9 +177,9 @@ public abstract sealed class CurrencyAccount permits CurrencyAccount.PlayerAccou
         }
 
         @Override
-        void install(long revision, List<CurrencyJournal.Slot> changes) {
+        void install(long revision, CurrencyJournal.Image image) {
             var pack = MobInventories.inventory(mob);
-            for (var change : changes) {
+            for (var change : image.slots()) {
                 var target = owner.decode(change.stack());
                 int slot = change.index();
                 if (!ItemStack.matches(pack.peek(slot), target)) {
@@ -160,8 +216,8 @@ public abstract sealed class CurrencyAccount permits CurrencyAccount.PlayerAccou
         }
 
         @Override
-        void install(long revision, List<CurrencyJournal.Slot> changes) {
-            for (var change : changes) {
+        void install(long revision, CurrencyJournal.Image image) {
+            for (var change : image.slots()) {
                 slots.set(change.index(), owner.decode(change.stack()));
             }
             sequence = revision;

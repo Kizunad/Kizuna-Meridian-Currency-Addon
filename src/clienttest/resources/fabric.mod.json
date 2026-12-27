@@ -7,7 +7,8 @@
     "fabric-client-gametest": [
       "dev.kizuna.meridian.currency.CurrencyClientTest",
       "dev.kizuna.meridian.currency.client.TradeWindowTest",
-      "dev.kizuna.meridian.currency.MobPurseClientTest"
+      "dev.kizuna.meridian.currency.MobPurseClientTest",
+      "dev.kizuna.meridian.currency.client.PurseClientTest"
     ]
   },
   "depends": {

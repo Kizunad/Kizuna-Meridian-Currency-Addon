@@ -44,6 +44,21 @@ public final class CurrencyCatalogTest {
         assertThrows(IllegalArgumentException.class, () -> new CurrencyCatalog(List.of(dangling)));
     }
 
+    /** 能当场解开的只有一贯钱；写了 splits_into 却没有对应拆兑的目录读不进来。 */
+    @Test
+    public void onlyTheStringSplitsAndItNeedsAnExchangeRule() {
+        var splits = new CurrencyCatalog(List.of(base())).splits();
+        assertEquals(1, splits.size());
+        assertEquals(new CurrencyCatalog.Bundle(Identifier.parse("meridian_currency:cash_string"), 1),
+                splits.getFirst().input());
+        assertEquals(new CurrencyCatalog.Bundle(Identifier.parse("meridian_currency:copper_cash"), 1000),
+                splits.getFirst().output());
+        var missing = base();
+        missing.getAsJsonArray("denominations").get(1).getAsJsonObject()
+                .addProperty("splits_into", "meridian_currency:silver_fragment");
+        assertThrows(IllegalArgumentException.class, () -> new CurrencyCatalog(List.of(missing)));
+    }
+
     @Test
     public void priceCodecPreservesExactIntegerUnits() {
         var row = new JsonObject();

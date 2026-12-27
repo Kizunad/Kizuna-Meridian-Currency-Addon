@@ -9,6 +9,7 @@
       "dev.kizuna.meridian.currency.ItemEscrowGameTest",
       "dev.kizuna.meridian.currency.CurrencyGameTest",
       "dev.kizuna.meridian.currency.CurrencyRecoveryGameTest",
+      "dev.kizuna.meridian.currency.JournalTidyGameTest",
       "dev.kizuna.meridian.currency.MerchantGameTest",
       "dev.kizuna.meridian.currency.MerchantCatalogGameTest",
       "dev.kizuna.meridian.currency.MerchantRestartGameTest",
@@ -18,7 +19,9 @@
       "dev.kizuna.meridian.currency.PaymentPlannerLoadGameTest",
       "dev.kizuna.meridian.currency.MobPurseGameTest",
       "dev.kizuna.meridian.currency.CorpsePurseGameTest",
-      "dev.kizuna.meridian.currency.NaturalCorpsePurseGameTest"
+      "dev.kizuna.meridian.currency.NaturalCorpsePurseGameTest",
+      "dev.kizuna.meridian.currency.WornPurseGameTest",
+      "dev.kizuna.meridian.currency.SplitStringGameTest"
     ],
     "meridian_health_host": [
       "dev.kizuna.meridian.currency.PurseConflictHost"

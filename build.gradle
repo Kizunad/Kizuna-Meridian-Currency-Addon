@@ -22,6 +22,7 @@ dependencies {
     implementation libs.fabric.api
     compileOnly libs.protobuf.java
     compileOnly('local.meridian:server') { transitive = false }
+    compileOnly('dev.kizuna.backpack3d:server') { transitive = false }
     compileOnly('dev.kizuna.meridian.inventory:fabric') { transitive = false }
     compileOnly('dev.kizuna.meridian.vanilla:fabric') { transitive = false }
     compileOnly libs.owo
@@ -58,6 +59,8 @@ dependencies {
     // 用真实玩家列表和进出服钩子验收，网络传输采用工作区共用的内存连接。
     gametestImplementation files(kizunaWorkspace.artifact('technique', 'fabric', false).path
             .replace('.jar', '-test-fixtures.jar'))
+    // 付账前后打开腰上的钱袋实拍。
+    clienttestCompileOnly('dev.kizuna.backpack3d:client') { transitive = false }
 }
 
 loom {

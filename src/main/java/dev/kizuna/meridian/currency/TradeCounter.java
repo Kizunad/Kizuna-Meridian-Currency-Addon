@@ -177,8 +177,11 @@ public final class TradeCounter {
             var note = buying.flatMap(rule -> goods.flatMap(rule::note)).orElse(Component.empty());
             reply(player, session, selection.sequence(), note, Optional.of(bill), remark);
         } catch (TradeRejected rejected) {
-            var own = rejected.reason() == TradeRejected.Reason.FUNDS
-                    ? buying.flatMap(rule -> goods.flatMap(rule::noFunds)) : Optional.<Component>empty();
+            var own = buying.flatMap(rule -> goods.flatMap(ware -> switch (rejected.reason()) {
+                case FUNDS -> rule.noFunds(ware);
+                case GOODS -> rule.declines(ware);
+                default -> Optional.empty();
+            }));
             reply(player, session, selection.sequence(),
                     own.orElseGet(() -> notice(player, rejected, selection.page())), Optional.empty(), remark);
         }
@@ -298,7 +301,12 @@ public final class TradeCounter {
         return switch (rejected.reason()) {
             case FUNDS -> buying ? "funds" : "till_funds";
             case CHANGE -> "change_short";
-            case SPACE -> rejected.full() == merchant ? "till_space" : "space";
+            case SPACE -> {
+                if (rejected.full() == merchant) {
+                    yield "till_space";
+                }
+                yield buying ? "space" : "sold_space";
+            }
             case GOODS -> "goods";
             case STALE, OPERATION_CONFLICT -> "stale";
         };
@@ -310,14 +318,16 @@ public final class TradeCounter {
                 .map(coin -> new TradeWire.Coin(coin.item(), purse.counts().get(coin.item()))).toList();
         var stock = view.stock();
         long amount = purse.totalsByGroup().getOrDefault(BULLION, 0L);
-        return new TradeWire.Stock(view.version(), rows(stock.buy(), counter.haggle()),
-                rows(stock.sell(), Optional.empty()), wallet, wen(amount));
+        var buy = stock.buy().stream().map(row -> row(row, price(row.price()),
+                counter.haggle().filter(rule -> rule.open(row.goods())).isPresent())).toList();
+        var sell = stock.sell().stream().map(row -> row(row,
+                counter.buying().flatMap(rule -> rule.declines(row.goods())).isPresent()
+                        ? label("declined") : price(row.price()), false /* haggle */)).toList();
+        return new TradeWire.Stock(view.version(), buy, sell, wallet, wen(amount));
     }
 
-    private static List<TradeWire.Row> rows(List<MerchantOffers.Row> source, Optional<Stall.Haggle> haggle) {
-        return source.stream().map(row -> new TradeWire.Row(row.id(), row.goods(), price(row.price()),
-                row.availableLots(), row.countFormat(),
-                haggle.filter(rule -> rule.open(row.goods())).isPresent())).toList();
+    private static TradeWire.Row row(MerchantOffers.Row row, Component price, boolean haggle) {
+        return new TradeWire.Row(row.id(), row.goods(), price, row.availableLots(), row.countFormat(), haggle);
     }
 
     private static List<TradeWire.Coin> coins(Map<String, Integer> counts) {

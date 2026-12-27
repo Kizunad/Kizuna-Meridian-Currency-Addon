@@ -100,6 +100,11 @@ public record Stall(UUID id, Identifier catalog, Mob actor, BiPredicate<ServerPl
 
         /** 钱匣里的钱不够付时的说法。 */
         Optional<Component> noFunds(ItemStack goods);
+
+        /** 这样东西摆在卖货那页却不收（宿主要把这一行写成零份）：为什么不收。单价那栏改写「不收」；给空的就照常。 */
+        default Optional<Component> declines(ItemStack goods) {
+            return Optional.empty();
+        }
     }
 
     /** 窗里的一个按钮；{@code action} 在服务端主线程跑，那时窗口已经关了。 */

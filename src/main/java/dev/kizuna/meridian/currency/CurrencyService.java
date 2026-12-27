@@ -7,7 +7,6 @@ import com.mojang.serialization.JsonOps;
 import java.nio.file.Path;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -30,6 +29,8 @@ import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.storage.LevelResource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** 调用方在服务端权限与事件条件通过后报价，重试时始终使用同一业务操作号。 */
 public final class CurrencyService {
@@ -43,14 +44,14 @@ public final class CurrencyService {
     }
     public record Receipt(UUID operationId, long revision, Parties parties, Order order, Movement money) {}
 
-    private record View(CurrencyAccount account, long sequence, int edits, List<ItemStack> slots) {
+    private record View(CurrencyAccount account, long sequence, int edits, List<?> layout, List<ItemStack> slots) {
         static View read(CurrencyAccount account) {
-            return new View(account, account.watermark(), account.edits(), account.contents());
+            return new View(account, account.watermark(), account.edits(), account.layout(), account.contents());
         }
 
         void validate() {
             // 玩家可能通过原版拖动或丢弃物品；除流水号还核对背包版本及原栈组件。
-            if (account.watermark() != sequence || account.edits() != edits) {
+            if (account.watermark() != sequence || account.edits() != edits || !account.layout().equals(layout)) {
                 throw new TradeRejected(TradeRejected.Reason.STALE);
             }
             var now = account.contents();
@@ -90,6 +91,7 @@ public final class CurrencyService {
         }
     }
 
+    private static final Logger LOGGER = LoggerFactory.getLogger("meridian_currency");
     /** 查「谁放不下」时给付款方添的空格，够放下一份货和任何一种找零。 */
     private static final int SPARE_SLOTS = 36;
     private static final Map<MinecraftServer, CurrencyService> SERVICES = new IdentityHashMap<>();
@@ -213,14 +215,7 @@ public final class CurrencyService {
     }
 
     boolean isParked(UUID merchant) {
-        var history = journal.historySince("mob/" + merchant, 0);
-        for (var entry : history.reversed()) {
-            String kind = entry.receipt().order().kind();
-            if (kind.equals("merchant_arrive") || kind.equals("merchant_depart")) {
-                return kind.equals("merchant_depart");
-            }
-        }
-        return false;
+        return journal.lastStay("mob/" + merchant).map(CurrencyJournal.DEPART::equals).orElse(false);
     }
 
     public Quote quote(CurrencyAccount payer, CurrencyAccount payee, Price price) {
@@ -235,41 +230,64 @@ public final class CurrencyService {
         var currency = catalog.currency(price.currencyId());
         long amount = catalog.value(price);
         var wallets = new SettlementPlan.Wallets(buyer.slots(), seller.slots());
-        boolean melds = payee instanceof CurrencyAccount.MobAccount;
+        var bill = new Bill(currency, goods, amount);
+        // 只解玩家付的钱串；生意人付账照旧看自己手里有什么。
+        var terms = new Terms(payee instanceof CurrencyAccount.MobAccount,
+                payer instanceof CurrencyAccount.PlayerAccount);
         SettlementPlan plan;
         try {
-            plan = fit(wallets, currency, goods, amount, melds);
+            plan = fit(wallets, bill, terms);
         } catch (TradeRejected rejected) {
             if (rejected.reason() != TradeRejected.Reason.SPACE) {
                 throw rejected;
             }
-            throw new TradeRejected(TradeRejected.Reason.SPACE, full(wallets, currency, goods, amount, melds));
+            throw new TradeRejected(TradeRejected.Reason.SPACE, full(wallets, bill, terms));
         }
         String delivery = GsonHelper.toStableString(encode(goods));
         var order = new Order("sale", currency.id().toString(), "", price.units(), delivery);
         return new Quote(buyer, seller, plan, order);
     }
 
-    private static SettlementPlan fit(SettlementPlan.Wallets wallets, CurrencyCatalog.Currency currency, ItemStack goods,
-                                      long amount, boolean melds) {
+    /** melds：收款方放不下时把小钱并成大面额；splits：钱匣找不开时解开付款方的钱串。 */
+    private record Terms(boolean melds, boolean splits) {}
+
+    private record Bill(CurrencyCatalog.Currency currency, ItemStack goods, long amount) {}
+
+    private static SettlementPlan fit(SettlementPlan.Wallets wallets, Bill bill, Terms terms) {
         try {
-            return new PaymentPlanner(wallets, currency, goods).plan(amount);
+            return pay(wallets, bill, terms, false /* exact */);
         } catch (TradeRejected rejected) {
-            if (rejected.reason() != TradeRejected.Reason.SPACE || !melds) {
+            if (rejected.reason() != TradeRejected.Reason.CHANGE || !terms.splits()) {
                 throw rejected;
             }
-            // 背囊只有十八格，八百文散铜钱就要占十三格。收不下时生意人把小钱并成钱串、碎银再入袋。
-            return PaymentPlanner.melding(wallets, currency, goods).plan(amount);
+            // 钱匣找不开，就把客人的一贯解开数出该收的，剩下的还他：钱匣有碎银先等价换整百文，总文数不少。
+            return SplitString.pay(wallets, bill.currency(), terms.melds(),
+                            counted -> pay(counted, bill, terms, true /* exact */))
+                    .orElseThrow(() -> rejected);
         }
     }
 
-    /** 给付款方添足空格再算一遍：这样就成，是付款方放不下；还不成，是收款方放不下。 */
-    private static TradeRejected.Full full(SettlementPlan.Wallets wallets, CurrencyCatalog.Currency currency,
-                                           ItemStack goods, long amount, boolean melds) {
-        var roomy = new ArrayList<>(wallets.payer());
-        roomy.addAll(Collections.nCopies(SPARE_SLOTS, ItemStack.EMPTY));
+    private static SettlementPlan pay(SettlementPlan.Wallets wallets, Bill bill, Terms terms, boolean exact) {
         try {
-            fit(new SettlementPlan.Wallets(roomy, wallets.payee()), currency, goods, amount, melds);
+            return solve(new PaymentPlanner(wallets, bill.currency(), bill.goods()), bill, exact);
+        } catch (TradeRejected rejected) {
+            if (rejected.reason() != TradeRejected.Reason.SPACE || !terms.melds()) {
+                throw rejected;
+            }
+            // 背囊只有十八格，八百文散铜钱就要占十三格。收不下时生意人把小钱并成钱串、碎银再入袋。
+            return solve(PaymentPlanner.melding(wallets, bill.currency(), bill.goods()), bill, exact);
+        }
+    }
+
+    private static SettlementPlan solve(PaymentPlanner planner, Bill bill, boolean exact) {
+        return exact ? planner.exact(bill.amount()) : planner.plan(bill.amount());
+    }
+
+    /** 给付款方添足空格再算一遍：这样就成，是付款方放不下；还不成，是收款方放不下。 */
+    private static TradeRejected.Full full(SettlementPlan.Wallets wallets, Bill bill, Terms terms) {
+        var roomy = PurseSlots.roomier(wallets.payer(), SPARE_SLOTS);
+        try {
+            fit(new SettlementPlan.Wallets(roomy, wallets.payee()), bill, terms);
             return TradeRejected.Full.PAYER;
         } catch (TradeRejected still) {
             return TradeRejected.Full.PAYEE;
@@ -322,8 +340,8 @@ public final class CurrencyService {
 
     public Optional<Receipt> receipt(UUID operationId) {
         requireThread(server);
-        var entry = journal.find(Objects.requireNonNull(operationId));
-        return Optional.ofNullable(entry).map(CurrencyJournal.Entry::receipt);
+        return Optional.ofNullable(journal.find(Objects.requireNonNull(operationId)))
+                .map(CurrencyJournal.Entry::receipt);
     }
 
     public Receipt settle(UUID operationId, Quote quote) {
@@ -360,14 +378,31 @@ public final class CurrencyService {
         return entry;
     }
 
+    /** 核过报价还是算不出成交后的库存，就当库存变了：流水没写，钱货没动，请客人重新看价。 */
+    private static CurrencyJournal.Image image(CurrencyAccount account, List<ItemStack> after) {
+        try {
+            return account.image(after);
+        } catch (IllegalArgumentException broken) {
+            LOGGER.error("算不出 {} 成交后的随身库存，这笔没有成交", account.id(), broken);
+            throw new TradeRejected(TradeRejected.Reason.STALE);
+        }
+    }
+
+    /** 存世界时顺手收拾被后来的交易盖过去的旧流水。 */
+    static void tidy(MinecraftServer server) {
+        var service = SERVICES.get(server);
+        if (service != null) {
+            service.tidy();
+        }
+    }
+
+    void tidy() {
+        journal.tidy(CurrencyJournal.TIDY_LIMIT);
+    }
+
     void recover(CurrencyAccount account) {
         for (var entry : journal.historySince(account.id(), account.watermark())) {
-            var receipt = entry.receipt();
-            var slots = entry.payee();
-            if (receipt.parties().payer().equals(account.id())) {
-                slots = entry.payer();
-            }
-            account.install(receipt.revision(), slots);
+            account.install(entry.receipt().revision(), entry.image(account.id()));
         }
     }
 
@@ -392,15 +427,6 @@ public final class CurrencyService {
         if (!server.isSameThread()) {
             throw new IllegalStateException("货币操作必须在服务端主线程执行");
         }
-    }
-
-    private List<CurrencyJournal.Slot> image(CurrencyAccount account, List<ItemStack> after) {
-        // 原版背包上次落盘可能早于报价前的移格。包括空位的成交后整幅槽位才能覆盖旧位置。
-        var slots = new ArrayList<CurrencyJournal.Slot>(after.size());
-        for (int slot = 0; slot < after.size(); slot++) {
-            slots.add(new CurrencyJournal.Slot(account.storageSlot(slot), snapshot(after.get(slot))));
-        }
-        return slots;
     }
 
     private JsonElement encode(ItemStack stack) {

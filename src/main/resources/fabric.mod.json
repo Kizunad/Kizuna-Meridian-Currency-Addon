@@ -23,10 +23,12 @@
     "minecraft": "26.2",
     "fabricloader": ">=0.20.1",
     "fabric-api": "*",
+    "backpack_storage_3d": "*",
     "meridian_mob_inventory": "*",
     "meridian_vanilla_damage": "*"
   },
   "entrypoints": {
+    "client": ["dev.kizuna.meridian.currency.client.PurseTooltip"],
     "kizuna_inventory_ui": ["dev.kizuna.meridian.currency.client.TradeModule"],
     "main": [
       "dev.kizuna.meridian.currency.CurrencyMod"

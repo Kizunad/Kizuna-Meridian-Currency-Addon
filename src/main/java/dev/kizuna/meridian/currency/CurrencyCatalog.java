@@ -7,8 +7,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.item.ItemStack;
 
 public final class CurrencyCatalog {
     public record Currency(Identifier id, Identifier group, long rate, long unitsPerMajor) {}
@@ -27,6 +29,7 @@ public final class CurrencyCatalog {
     private final Map<Identifier, Currency> currencies = new LinkedHashMap<>();
     private final Map<Identifier, Coin> coins = new LinkedHashMap<>();
     private final List<Exchange> exchanges = new ArrayList<>();
+    private final List<Exchange> splits = new ArrayList<>();
 
     public CurrencyCatalog(List<JsonObject> catalogs) {
         // 先合并各附属的币种，再解析引用，加载次序不影响跨目录兑换。
@@ -39,6 +42,9 @@ public final class CurrencyCatalog {
         for (var catalog : catalogs) {
             catalog.getAsJsonArray("exchanges").forEach(row -> addExchange(row.getAsJsonObject()));
         }
+        for (var catalog : catalogs) {
+            catalog.getAsJsonArray("denominations").forEach(row -> addSplit(row.getAsJsonObject()));
+        }
     }
 
     public List<Coin> denominations() {
@@ -47,6 +53,10 @@ public final class CurrencyCatalog {
 
     public Coin denomination(Identifier id) {
         return required(coins, id);
+    }
+
+    boolean isMoney(ItemStack stack) {
+        return !stack.isEmpty() && coins.containsKey(BuiltInRegistries.ITEM.getKey(stack.getItem()));
     }
 
     public Currency currency(Identifier id) {
@@ -86,6 +96,22 @@ public final class CurrencyCatalog {
                 .sorted(Comparator.comparingLong((Exchange pair) -> denomination(pair.output().item()).value())
                         .reversed())
                 .toList();
+    }
+
+    /** 付账时能当场解开的面额：一件拆成多少散钱。目录里写了 {@code splits_into} 的才算，银子没有。 */
+    List<Exchange> splits() {
+        return List.copyOf(splits);
+    }
+
+    private void addSplit(JsonObject row) {
+        if (!row.has("splits_into")) {
+            return;
+        }
+        var rule = exchange(identifier(row, "item"), identifier(row, "splits_into"));
+        if (rule.input().count() != 1) {
+            throw new IllegalArgumentException("只有单件能拆成散钱 " + rule.input().item());
+        }
+        splits.add(rule);
     }
 
     private void addCurrency(JsonObject row) {

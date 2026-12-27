@@ -23,7 +23,8 @@
       "item": "meridian_currency:cash_string",
       "currency_id": "meridian_currency:copper",
       "units": 1000,
-      "stack_limit": 16
+      "stack_limit": 16,
+      "splits_into": "meridian_currency:copper_cash"
     },
     {
       "item": "meridian_currency:silver_fragment",

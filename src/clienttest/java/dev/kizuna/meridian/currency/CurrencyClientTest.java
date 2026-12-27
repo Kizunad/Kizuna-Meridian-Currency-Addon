@@ -15,7 +15,9 @@ import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.client.input.KeyEvent;
+import net.minecraft.client.resources.language.ClientLanguage;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.locale.Language;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
@@ -67,14 +69,31 @@ public final class CurrencyClientTest implements FabricClientGameTest {
             context.runOnClient(client -> client.pauseGame(false /* pauseOnly */));
             context.waitFor(client -> client.gui.screen() instanceof PauseScreen);
             context.takeScreenshot(TestScreenshotOptions.of("currency-pause-menu").disableCounterPrefix());
-            context.runOnClient(client -> press(client, Component.translatable(CUSTOM_OPTIONS).getString()));
-            context.waitFor(client -> client.gui.screen() != null && !(client.gui.screen() instanceof PauseScreen));
-            context.takeScreenshot(TestScreenshotOptions.of("currency-custom-options").disableCounterPrefix());
-            context.runOnClient(client -> press(client, guideTitle()));
-            context.waitFor(client -> client.gui.screen() != null && client.gui.screen().getTitle().getString()
-                    .equals(guideTitle()));
-            context.takeScreenshot(TestScreenshotOptions.of("currency-guide").disableCounterPrefix());
+            openGuide(context, "currency-custom-options", "currency-guide");
+
+            // 英文的描述更长，另拍一张看换行；从暂停菜单重新点进去，整屏按英文排版。
+            var original = context.computeOnClient(client -> Language.getInstance());
+            context.runOnClient(client -> {
+                Language.inject(ClientLanguage.loadFrom(client.getResourceManager(), List.of("en_us"),
+                        false /* defaultRightToLeft */));
+                client.gui.setScreen(new PauseScreen(true /* showPauseMenu */));
+            });
+            try {
+                openGuide(context, "currency-custom-options-en", "currency-guide-en");
+            } finally {
+                context.runOnClient(client -> Language.inject(original));
+            }
         }
+    }
+
+    private static void openGuide(ClientGameTestContext context, String optionsShot, String guideShot) {
+        context.runOnClient(client -> press(client, Component.translatable(CUSTOM_OPTIONS).getString()));
+        context.waitFor(client -> client.gui.screen() != null && !(client.gui.screen() instanceof PauseScreen));
+        context.takeScreenshot(TestScreenshotOptions.of(optionsShot).disableCounterPrefix());
+        context.runOnClient(client -> press(client, guideTitle()));
+        context.waitFor(client -> client.gui.screen() != null && client.gui.screen().getTitle().getString()
+                .equals(guideTitle()));
+        context.takeScreenshot(TestScreenshotOptions.of(guideShot).disableCounterPrefix());
     }
 
     private static String guideTitle() {

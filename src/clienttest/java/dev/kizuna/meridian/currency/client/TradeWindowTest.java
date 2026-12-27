@@ -55,7 +55,7 @@ public final class TradeWindowTest implements FabricClientGameTest {
     private static final int SPLIT_WIDTH = 374;
     private static final int MAX_NOTICE_LINES = 3;
     private static final List<String> NOTICES =
-            List.of("funds", "till_funds", "change_short", "space", "till_space", "goods", "stale", "done");
+            List.of("funds", "till_funds", "change_short", "space", "sold_space", "till_space", "goods", "stale", "done");
     private static final String NOTE = "「刃口卷了，只能算这个价。」";
     /** 比正式掌柜的都长，窄窗里要折行。 */
     private static final String LONG_NOTE = "「刃口卷了，靶子上还磕出两处豁口，要重新开锋，只能算这个价。」";

@@ -243,6 +243,45 @@ public final class LiveStallGameTest {
         test.succeed();
     }
 
+    /** 摆在卖货那页却不收的：单价写「不收」，点了说为什么，报不出价；别的行照常。 */
+    @GameTest
+    public void whatTheKeeperWillNotTakeSaysSoInsteadOfAPrice(GameTestHelper test) {
+        try (var f = new MerchantFixture(test)) {
+            stock(f);
+            f.carry(MerchantFixture.cash(PURSE), new ItemStack(Items.LEATHER, 2), new ItemStack(Items.STICK, 2));
+            var why = Component.literal("树枝遍地都是");
+            var rule = new Stall.Buying() {
+                @Override
+                public Optional<Component> note(ItemStack goods) {
+                    return Optional.empty();
+                }
+
+                @Override
+                public Optional<Component> noFunds(ItemStack goods) {
+                    return Optional.empty();
+                }
+
+                @Override
+                public Optional<Component> declines(ItemStack goods) {
+                    return goods.is(Items.STICK) ? Optional.of(why) : Optional.empty();
+                }
+            };
+            var live = new Stall.Live(REACH, player -> List.of(
+                    new MerchantOffers.Line(CHORE, SELL, new ItemStack(Items.STICK), new Price(COPPER, 1), 0),
+                    new MerchantOffers.Line(HIDE, SELL, new ItemStack(Items.LEATHER), new Price(COPPER, BID), 64)));
+            var stall = Stall.live(f.stall.id(), f.stall.actor(), live, (viewer, actor) -> true);
+            var session = window(f, stall.with(stall.counter().buying(rule)));
+            f.confirm(f.quote(f.trades.view(f.player, session), SELL, 1, 1));
+            test.assertTrue(MerchantFixture.count(f.purse(), CurrencyGameTest.CASH) == PURSE + BID, "照收的那样没卖成");
+            var reply = picked(f, session, SELL, 2);
+            test.assertTrue(reply.bill().isEmpty() && reply.notice().equals(why), "不收的东西没说为什么：" + reply.notice());
+            var rows = reply.stock().sell();
+            test.assertTrue(rows.getFirst().price().equals(TradeCounter.label("declined"))
+                    && !rows.getLast().price().equals(TradeCounter.label("declined")), "「不收」写错了行");
+        }
+        test.succeed();
+    }
+
     @GameTest
     public void hagglingReachesTheHostAndTheNewPriceComesBack(GameTestHelper test) {
         try (var f = new MerchantFixture(test)) {

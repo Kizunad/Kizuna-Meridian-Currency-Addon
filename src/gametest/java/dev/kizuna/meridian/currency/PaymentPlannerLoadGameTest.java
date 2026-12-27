@@ -55,6 +55,21 @@ public final class PaymentPlannerLoadGameTest {
         test.succeed();
     }
 
+    /** 额度在哪一步用完都一样：付三块碎银找五十文，不让客人多掏碎银换回一锭。 */
+    @GameTest
+    public void runningOutOfSearchNeverSwapsSmallMoneyForLarge(GameTestHelper test) {
+        var wallets = new SettlementPlan.Wallets(List.of(stack(FRAGMENT, 15), ItemStack.EMPTY, ItemStack.EMPTY),
+                List.of(stack(SYCEE, 1), stack(CASH, 64), stack(CASH, 36), ItemStack.EMPTY));
+        var currency = CurrencyMod.catalog().currency(COPPER);
+        for (int nodes = 0; nodes <= 100; nodes++) {
+            var plan = new PaymentPlanner(wallets, currency, ItemStack.EMPTY).starved(nodes).plan(250);
+            test.assertTrue(plan.debit().equals(List.of(new CurrencyCatalog.Bundle(FRAGMENT, 3)))
+                    && plan.change().equals(List.of(new CurrencyCatalog.Bundle(CASH, 50))),
+                    "剩 " + nodes + " 个结点时绕了：付 " + plan.debit() + "，找 " + plan.change());
+        }
+        test.succeed();
+    }
+
     private static ItemStack[] fill(int slots, int sycee, int strings, int fragments, int cash) {
         var stacks = new ArrayList<ItemStack>();
         add(stacks, SYCEE, 16, sycee);
